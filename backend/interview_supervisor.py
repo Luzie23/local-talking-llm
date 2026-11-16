@@ -78,7 +78,21 @@ stubs (the pass-through Monitor; the "answer recorded, no criterion
 change" Diagnostiker stub; the verbatim Sprecher stub; the allow-all
 Validator stub) and the InMemoryOutputPort (Phase 5 wires the real
 delivery protocol — reservation, ACK, retransmission — the modality
-adapters stay untouched).
+adapters stay untouched). Phase 3.2 wires the LLM Diagnostiker
+(backend/interview_diagnostiker.py) behind the same protocol: the
+Supervisor hands it the per-turn DiagnostikerContext (the question,
+its required meaning units, the declared navigation values, the
+WInf-inspired re-ask state and item-turn history, the active episode
+context) and — on the PROCEED path — honors a VALID
+`next_question_id` from the Navigator's live candidate set, falling
+back to the deterministic head (with an audit note) when the choice
+is absent or no longer admissible. The WInf-inspired bookkeeping
+behind that (per-question item-turn history, last re-ask kind, the
+per-kind re-ask counters) is in-memory SUPERVISOR state — it is
+reset when the question leaves the in-flight state (close / skip / a
+new episode re-entry); the unedited answers and every decision stay
+auditable via the event stream (the input events, the agent output,
+the state-transition causes).
 """
 from __future__ import annotations
 
@@ -134,6 +148,7 @@ from interview_agents import (
     AllowAllValidator,
     Delivery,
     Diagnostiker,
+    DiagnostikerContext,
     InMemoryOutputPort,
     InterventionsMonitor,
     OutputPort,
@@ -399,6 +414,20 @@ class InterviewSupervisor:
         self._consecutive_model_failures = 0
         self._failure_choice_pending = False
         self._reask_counts: dict[str, dict[str, int]] = {}
+        # (WInf-inspired, Phase 3.2) the per-question ITEM-TURN history
+        # ((turn_id, transcript) of the participant's earlier answers
+        # in the current round of a REVISED question): the re-asked
+        # answer is evaluated TOGETHER WITH them (the clarification
+        # completes the first answer, it does not replace it). The
+        # unedited answers stay documented independently by the input
+        # events — this is the Diagnostiker's prompt context only.
+        # Reset when the question leaves the in-flight state (PROCEED /
+        # SKIP / a new episode re-entry).
+        self._item_turns: dict[str, list[tuple[str, str]]] = {}
+        # (WInf-inspired, Phase 3.2) the wire value of the kind of the
+        # LAST steering re-ask given for an in-flight question (absent
+        # for a first-time ask); the same reset points as the counters.
+        self._last_reask_kind: dict[str, str] = {}
         if repository is not None:
             repository.create_run(self._run.snapshot(1))
             self._events_store = repository.event_store(self.run_id)
@@ -549,12 +578,36 @@ class InterviewSupervisor:
         """The candidate set handed to the interviewer agent (step 2.4)."""
         return self._navigator.candidate_set(self._run, turn_id)
 
+    def _agent_candidate_set(self, turn_id: str) -> QuestionCandidateSet:
+        """
+        (Phase 3.2) the candidate set the LLM Diagnostiker chooses the
+        next question from: the Navigator's OPEN candidates (every
+        UNSEEN/REQUIRED question, deterministic fallback order) —
+        computed while the current question is in flight, where the
+        DETERMINISTIC candidate list is empty (the Navigator's in-
+        flight rule: while an answer is awaited, nothing is asked).
+        The group consequences of the answered question (a fired jump
+        skipping questions, the episode re-entry reserving a target)
+        are applied AFTER the agent's choice — a choice that is no
+        longer admissible then falls back to the deterministic head
+        with the audit note (the PROCEED path).
+        """
+        return QuestionCandidateSet(
+            run_id=self.run_id,
+            turn_id=turn_id,
+            candidates=self._navigator._open_candidates(self._run),
+        )
+
     def require_and_reserve_next(
-        self, cause: str = "supervisor: next question"
+        self,
+        cause: str = "supervisor: next question",
+        preferred: str | None = None,
     ) -> SupervisorOutcome:
         """
-        Advance to the next question: require + reserve the
-        deterministic fallback next question (or the re-asked REVISED
+        Advance to the next question: require + reserve `preferred`
+        (Phase 3.2: the Diagnostiker's validated choice from the
+        Navigator's live candidate set) when given — otherwise the
+        DETERMINISTIC fallback next question (or the re-asked REVISED
         one — which re-enters directly via DELIVERED, so it is NOT
         reserved: REVISED -> RESERVED is not a legal transition, the
         state machine's re-ask move is REVISED -> DELIVERED).
@@ -563,7 +616,11 @@ class InterviewSupervisor:
         """
         if self._require_active():
             return SupervisorOutcome(kind=SupervisorOutcome.ANSWER_IN_FLIGHT)
-        question_id = self._navigator.next_question(self._run)
+        question_id = (
+            preferred
+            if preferred is not None
+            else self._navigator.next_question(self._run)
+        )
         if question_id is None:
             if self._navigator.is_complete(self._run):
                 self._run.complete_run(
@@ -857,9 +914,12 @@ class InterviewSupervisor:
                 f"{episode_id!r}"
             )
         # (WInf-inspired) a new episode is a NEW round: the per-kind
-        # re-ask counters of the re-opened questions start fresh.
+        # re-ask counters, the item-turn history and the last re-ask
+        # kind of the re-opened questions start fresh (Phase 3.2).
         for qid in reopened:
             self._reask_counts.pop(qid, None)
+            self._item_turns.pop(qid, None)
+            self._last_reask_kind.pop(qid, None)
         first = reopened[0]
         self._run.reserve_question(
             first, f"{cause} (first re-opened question {first})"
@@ -1114,10 +1174,27 @@ class InterviewSupervisor:
         #    (WInf-inspired — no state change, no budget consumed,
         #    the participant is asked to resend; after the threshold
         #    the participant chooses continue/pause).
-        candidates = self.candidate_set(turn)
+        # (Phase 3.2) the per-turn evaluation context (the question,
+        # its meaning units, the declared values, the WInf-inspired
+        # re-ask state + item-turn history, the active episode
+        # context — the input's INTENT is deliberately NOT part of it:
+        # the monitor measures it, the steering table consumes it).
+        context = self._diagnostiker_context(turn, question_id, content)
+        # (Phase 3.2) the candidate set the Diagnostiker picks the
+        # next question from: the questions admissible AFTER the
+        # current question is answered (the deterministic candidate
+        # list is empty while an answer is in flight — see the
+        # Navigator's in-flight rule; for the agent's choice the
+        # relevant set is the OPEN questions in the deterministic
+        # fallback order). The group consequences of the answered
+        # question may make a choice no longer admissible — the
+        # PROCEED path then falls back to the deterministic head
+        # (with the audit note).
+        candidates = self._agent_candidate_set(turn)
         try:
             assessment = self._diagnostiker.assess(
-                self.run_id, turn, question_id, content, candidates
+                self.run_id, turn, question_id, content, candidates,
+                context,
             )
         except (NavigatorError, IllegalTransitionError):
             # internal pipeline errors fail loudly — they are not
@@ -1167,6 +1244,16 @@ class InterviewSupervisor:
             kind = steering.reask_kind or ReaskKind.CLARIFICATION
             counts = self._reask_counts.setdefault(question_id, {})
             counts[kind.value] = counts.get(kind.value, 0) + 1
+            # (WInf-inspired, Phase 3.2) the item-turn history: THIS
+            # answer joins the question's earlier answers — the
+            # re-asked answer is evaluated TOGETHER WITH it (the
+            # clarification completes the first answer, it does not
+            # replace it); the last re-ask kind is remembered for the
+            # context of the next turn.
+            self._item_turns.setdefault(question_id, []).append(
+                (turn, content)
+            )
+            self._last_reask_kind[question_id] = kind.value
             self.apply_answer(
                 question_id,
                 readings,
@@ -1199,8 +1286,11 @@ class InterviewSupervisor:
         # 4. PROCEED — apply the answer (record + close + the online
         #    criteria + the group consequences — the single writer).
         #    (WInf-inspired) the question leaves the in-flight state:
-        #    its per-kind re-ask counters are reset.
+        #    its per-kind re-ask counters AND its item-turn history
+        #    (the earlier answers of the re-ask round) are reset.
         self._reask_counts.pop(question_id, None)
+        self._item_turns.pop(question_id, None)
+        self._last_reask_kind.pop(question_id, None)
         out = self.apply_answer(
             question_id,
             readings,
@@ -1208,9 +1298,13 @@ class InterviewSupervisor:
             cause="diagnostiker: answer recorded",
         )
         self._drain_transitions()
-        # the Diagnostiker's explicit criterion updates (the LLM path
-        # — empty for the stub): applied after the deterministic
-        # online proposals.
+        # the Diagnostiker's explicit criterion updates: applied after
+        # the deterministic online proposals. CURRENTLY ALWAYS EMPTY —
+        # the deterministic stub and the LLM path both leave criterion
+        # bookkeeping to the Navigator's deterministic criterion engine
+        # (the LLM agent's validator rejects non-empty updates,
+        # fail-closed); the field stays on the shared contract for a
+        # future criterion feature.
         for update in assessment.criterion_updates:
             update_cause = (
                 f"diagnostiker: {update.reasoning}"
@@ -1227,27 +1321,85 @@ class InterviewSupervisor:
                 update.criterion_id, update.status, update_cause
             )
         self._drain_transitions()
-        # the next-question choice: MUST be one of the candidates of
-        # the Navigator's live candidate set (the restriction the
-        # pipeline enforces — contracts.NavigationAssessment); the
-        # 2.5 skeleton always asks the DETERMINISTIC next question
-        # (the agent's own choice among the candidates is wired with
-        # the Phase 3 LLM).
-        if assessment.next_question_id is not None:
-            live = self.candidate_set(turn)
-            if live.get(assessment.next_question_id) is None:
-                raise NavigatorError(
-                    "diagnostiker chose a question that is not in the "
-                    "candidate set: " + assessment.next_question_id
-                )
-            if live.candidates[0].question_id != assessment.next_question_id:
-                raise NavigatorError(
-                    "the step 2.5 skeleton asks only the deterministic "
-                    "next question; the agent choice is wired in "
-                    "Phase 3"
+        # the next-question choice (Phase 3.2): the Diagnostiker may
+        # pick ANY of the live candidates (the restriction it must
+        # respect — contracts.NavigationAssessment, enforced fail-
+        # closed by the agent layer); a choice that is no longer
+        # admissible (the group consequences of the answered question
+        # may have skipped or reserved questions in between) or an
+        # ABSENT choice (the stub) falls back to the DETERMINISTIC
+        # head — the reservation cause carries the audit note.
+        agent_choice = assessment.next_question_id
+        live = self.candidate_set(turn)
+        preferred: str | None = None
+        fallback_note: str | None = None
+        if agent_choice is not None:
+            if live.get(agent_choice) is not None:
+                preferred = agent_choice
+            elif not live.is_empty():
+                fallback_note = (
+                    f"the diagnostiker's choice {agent_choice} is not "
+                    "in the live candidate set anymore (the group "
+                    "consequences were applied first)"
                 )
         return self._advance_after_answer(
-            turn, out, signals, abort_available
+            turn, out, signals, abort_available,
+            preferred=preferred, fallback_note=fallback_note,
+        )
+
+    def _diagnostiker_context(
+        self, turn_id: str, question_id: str, content: str
+    ) -> DiagnostikerContext:
+        """
+        (Phase 3.2) the per-turn context the Diagnostiker receives with
+        the answer: the delivered question (the rendered text the
+        participant was asked + the answer type), its required meaning
+        units (the extraction contract), the definition's declared
+        navigation values, the WInf-inspired re-ask state (is_revised /
+        last re-ask kind / the per-kind attempt counters) and the
+        item-turn history (the participant's earlier answers for THIS
+        question in the current round — a re-asked answer is evaluated
+        together with them), and the active episode context (the
+        natural-language window rule — "the binding is by the prompts").
+
+        The input's INTENT is deliberately NOT part of the context: the
+        Interventionsmonitor measures it and the deterministic steering
+        table consumes it — the Diagnostiker stays a pure answer
+        evaluator.
+        """
+        qdef = self._definition.question_by_id(question_id)
+        counts = self._reask_counts.get(question_id, {})
+        episode = self._run.episodes.get(self._run.active_episode)
+        return DiagnostikerContext(
+            question_id=question_id,
+            question_text=self._navigator.rendered_text(
+                question_id, self._run
+            ),
+            answer_type=qdef.answer_type if qdef is not None else "string",
+            meaning_units=(
+                tuple((u.id, u.description) for u in qdef.meaning_units)
+                if qdef is not None
+                else ()
+            ),
+            declared_values=tuple(
+                (v.name, v.type) for v in self._definition.values
+            ),
+            is_revised=bool(counts),
+            last_reask_kind=self._last_reask_kind.get(question_id),
+            reask_counts=dict(counts),
+            item_turns=tuple(self._item_turns.get(question_id, ())),
+            active_episode_id=(
+                self._run.active_episode if episode is not None else None
+            ),
+            episode_kind=episode.kind if episode is not None else None,
+            episode_label=episode.label if episode is not None else None,
+            episode_aliases=(
+                tuple(episode.aliases) if episode is not None else ()
+            ),
+            episode_window_days=(
+                episode.window_days if episode is not None else None
+            ),
+            episode_rule=episode.rule if episode is not None else None,
         )
 
     def _handle_skip_request(
@@ -1294,6 +1446,10 @@ class InterviewSupervisor:
         kind = ReaskKind.SKIP_PROBE
         counts = self._reask_counts.setdefault(question_id, {})
         counts[kind.value] = counts.get(kind.value, 0) + 1
+        # (WInf-inspired, Phase 3.2) the last re-ask kind is recorded
+        # (the skip REQUEST is not an answer — no item turn is
+        # appended: no readings, the question is probed, not answered).
+        self._last_reask_kind[question_id] = kind.value
         # the question is re-offered WITH THE PROBE while no answer is
         # recorded yet (DELIVERED -> REVISED — the WInf-inspired
         # skip-probe re-ask; the audit cause names the kind + attempt):
@@ -1346,8 +1502,11 @@ class InterviewSupervisor:
             question_id,
             f"steering: skipped ({skip_reason.value}) — {reason}",
         )
-        # the question leaves the in-flight state:
+        # the question leaves the in-flight state: its re-ask counters,
+        # item-turn history and last re-ask kind are reset (Phase 3.2).
         self._reask_counts.pop(question_id, None)
+        self._item_turns.pop(question_id, None)
+        self._last_reask_kind.pop(question_id, None)
         self._consecutive_model_failures = 0
         self._drain_transitions()
         # a skip can COMPLETE the question's group (SKIPPED is a
@@ -1550,12 +1709,17 @@ class InterviewSupervisor:
         out: SupervisorOutcome,
         signals: tuple[InterventionSignal, ...],
         abort_available: bool,
+        preferred: str | None = None,
+        fallback_note: str | None = None,
     ) -> TurnOutcome:
         """
         Finish one answer turn after the answer (or the skip) was
         applied: handle the run-level outcomes (out-of-scope exit,
         completion, the pending episode decision), otherwise reserve
-        and deliver the deterministic next question.
+        and deliver the next question — the Diagnostiker's validated
+        choice (Phase 3.2, `preferred`) or, when the choice was absent
+        or no longer admissible, the DETERMINISTIC head (`fallback_note`
+        carries the audit note into the reservation cause).
         """
         if out.kind is SupervisorOutcome.OUT_OF_SCOPE:
             return self._finish_out_of_scope_turn(
@@ -1577,7 +1741,22 @@ class InterviewSupervisor:
                     "EpisodeDecision (complete_pending_episode)"
                 ),
             )
-        out = self.require_and_reserve_next()
+        if preferred is not None:
+            cause = (
+                "supervisor: next question "
+                f"(diagnostiker's choice {preferred} from the live "
+                "candidate set)"
+            )
+        elif fallback_note is not None:
+            cause = (
+                "supervisor: deterministic fallback next question - "
+                + fallback_note
+            )
+        else:
+            cause = "supervisor: next question"
+        out = self.require_and_reserve_next(
+            cause=cause, preferred=preferred
+        )
         self._drain_transitions()
         if out.kind is SupervisorOutcome.COMPLETE:
             return self._finish_complete(turn_id, signals, abort_available)

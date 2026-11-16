@@ -19,10 +19,11 @@ stubs are the DEFAULT wiring of the Supervisor:
       detection of the three separate typed signals).
     * StubDiagnostiker   — the Diagnostiker stub: "answer recorded, no
       criterion change" — it reports the answer CLEAR, extracts no
-      navigation values, proposes no criterion updates and makes no
-      next-question choice (the deterministic fallback ordering applies;
-      Phase 3 wires the LLM that evaluates the answer as far as the
-      steering decision requires).
+      navigation values, documents no meaning-unit mapping, proposes no
+      criterion updates and makes no next-question choice (the
+      deterministic fallback ordering applies; the LLM implementation,
+      Phase 3.2, is backend/interview_diagnostiker.py — the stub stays
+      the pure/deterministic DEFAULT wiring).
     * VerbatimSprecher   — the verbatim Sprecher stub: it returns the
       released content UNCHANGED (mode=VERBATIM); Phase 3 wires the
       LLM that reformulates without changing diagnostically relevant
@@ -43,7 +44,7 @@ them (it remains the sole writer of the run state).
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Protocol, runtime_checkable
 
 from contracts import (
@@ -118,15 +119,95 @@ class InterventionsMonitor(Protocol):
         ...
 
 
+@dataclass(frozen=True)
+class DiagnostikerContext:
+    """
+    The per-turn context the pipeline hands to the Diagnostiker for ONE
+    answer (Phase 3.2): everything the answer evaluation needs beyond
+    the raw transcript and the Navigator's candidate set —
+
+      * the delivered question (the rendered text the participant was
+        asked, the answer type) and its REQUIRED MEANING UNITS (the
+        extraction contract: the LLM documents the mapping between the
+        units and what it took out of the answer(s) to answer them),
+      * the definition's declared navigation values (the only values
+        the LLM may extract),
+      * the RE-ASK STATE of the question (WInf-inspired: the kind of
+        the last steering re-ask — clarify / redirect / gentle /
+        rephrase / skip_probe — and the per-kind attempt counters; a
+        re-asked answer is evaluated TOGETHER WITH the participant's
+        earlier answers for this question — the item-turn history,
+        WInf `item_turns`: the clarification completes the first
+        answer, it does not replace it),
+      * the ACTIVE EPISODE context (the Diagnostiker is the only LLM
+        that interacts with the interview as a whole: the episode's
+        natural-language window rule is carried into its prompts).
+
+    The input's INTENT is deliberately NOT part of this context: it is
+    measured by the Interventionsmonitor and consumed by the
+    deterministic steering table, so the Diagnostiker stays a pure
+    answer evaluator (plan, Phase 3, step 3.2).
+    """
+
+    # the delivered question: the rendered text (the {text tokens}
+    # filled from the run's state) the participant was asked.
+    question_id: str
+    question_text: str
+    # the definition's answer type of the question ("boolean" /
+    # "number" / "string").
+    answer_type: str
+    # the question's required meaning units ((id, description), in
+    # definition order) — the extraction contract (Phase 3.2).
+    meaning_units: tuple[tuple[str, str], ...] = ()
+    # the definition's declared navigation values ((name, type)) —
+    # the only values the evaluation may extract.
+    declared_values: tuple[tuple[str, str], ...] = ()
+    # (WInf-inspired) the re-ask state of the question in the current
+    # round: is_revised — the question was already re-asked (a REVISED
+    # cycle is in flight); last_reask_kind — the wire value of the kind
+    # of the LAST steering re-ask (None for a first-time ask);
+    # reask_counts — the per-kind attempt counters (the kind's wire
+    # value -> the number of re-asks of that kind already given).
+    is_revised: bool = False
+    last_reask_kind: str | None = None
+    reask_counts: dict[str, int] = field(default_factory=dict)
+    # (WInf-inspired) the item-turn history: the participant's EARLIER
+    # answers for THIS question in the current round ((turn_id,
+    # transcript), in order) — a re-asked answer is evaluated together
+    # with them (the clarification completes the first answer, it does
+    # not replace it). The unedited answers are documented
+    # independently by the input events — this is the prompt context
+    # only.
+    item_turns: tuple[tuple[str, str], ...] = ()
+    # the active episode context (None for its parts when the run has
+    # no episode registry entry for the active episode):
+    active_episode_id: str | None = None
+    episode_kind: str | None = None  # "now" / "past"
+    episode_label: str | None = None
+    episode_aliases: tuple[str, ...] = ()
+    episode_window_days: int | None = None
+    # the episode's natural-language rule (the now-episode window rule,
+    # the design addendum: "the binding is by the prompts, not by this
+    # code").
+    episode_rule: str | None = None
+
+
 @runtime_checkable
 class Diagnostiker(Protocol):
     """
     The Diagnostiker: evaluates an answer only as far as the steering
     decision requires — answer clarity, the navigation-relevant values,
-    and (optionally) the choice of the contextually best next question.
-    Its `next_question_id` must be one of the candidates of the
-    QuestionCandidateSet handed over — the restriction is enforced by
-    the pipeline (the Supervisor), not by this interface.
+    the documented mapping between the question's required meaning
+    units and what was taken out of the answer(s) to answer them
+    (Phase 3.2), and (optionally) the choice of the contextually best
+    next question. Its `next_question_id` must be one of the candidates
+    of the QuestionCandidateSet handed over — the restriction is
+    enforced by the pipeline (the Supervisor), not by this interface.
+    `context` carries the evaluation context (DiagnostikerContext —
+    the meaning units, the re-ask state and the item-turn history
+    (WInf-inspired), the episode context); the input's INTENT is NOT
+    part of it (the monitor measures it; the deterministic steering
+    table consumes it).
     """
 
     def assess(
@@ -136,8 +217,13 @@ class Diagnostiker(Protocol):
         question_id: str,
         transcript: str,
         candidates: QuestionCandidateSet,
+        context: DiagnostikerContext,
     ) -> NavigationAssessment:
-        """Evaluate one participant answer for the delivered question."""
+        """
+        Evaluate one participant answer for the delivered question
+        (Phase 3.2: with the meaning-unit mapping and the re-ask /
+        item-turn context).
+        """
         ...
 
 
@@ -220,9 +306,12 @@ class StubDiagnostiker:
     """
     The Diagnostiker stub: "answer recorded, no criterion change". It
     reports every answer CLEAR, extracts no navigation values,
-    proposes no criterion updates and makes no next-question choice —
-    the interview advances via the Navigator's deterministic fallback
-    ordering (postorder + the definition's jumps).
+    documents no meaning-unit mapping, proposes no criterion updates
+    and makes no next-question choice — the interview advances via the
+    Navigator's deterministic fallback ordering (postorder + the
+    definition's jumps). It stays the pure/deterministic DEFAULT wiring
+    (the LLM implementation, Phase 3.2, is backend/
+    interview_diagnostiker.py).
     """
 
     def assess(
@@ -232,17 +321,20 @@ class StubDiagnostiker:
         question_id: str,
         transcript: str,
         candidates: QuestionCandidateSet,
+        context: DiagnostikerContext,
     ) -> NavigationAssessment:
         return NavigationAssessment(
             run_id=run_id,
             turn_id=turn_id,
             answer_clarity=AnswerClarity.CLEAR,
             navigation_values={},
+            meaning_unit_extractions=[],
             criterion_updates=[],
             next_question_id=None,
             selection_reason=(
                 f"diagnostiker stub: answer to {question_id} recorded, "
-                "no criterion change (the LLM arrives in Phase 3)"
+                "no criterion change (the LLM implementation, Phase 3.2, "
+                "is backend/interview_diagnostiker.py)"
             ),
         )
 

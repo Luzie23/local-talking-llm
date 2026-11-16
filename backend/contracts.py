@@ -632,26 +632,71 @@ class CriterionUpdate(BaseModel):
     reasoning: str | None = None  # one-sentence justification, for the audit log
 
 
+class MeaningUnitExtraction(BaseModel):
+    """
+    The Diagnostiker's documented mapping of ONE requested meaning unit
+    (Phase 3.2): what the LLM took out of the participant's answer(s)
+    to answer that unit. `meaning_unit_id` names one of the question's
+    required meaning units (interview_definition.MeaningUnit); `extracted`
+    is a SHORT VERBATIM quote from the participant's answer(s) — the
+    current answer plus the earlier turns of the question (the
+    item-turn history, WInf-inspired) — in the participant's own
+    language; None when the answer(s) did not address the unit at all.
+
+    The mapping is required to cover EXACTLY the question's requested
+    meaning units (enforced by the agent layer, not by this model):
+    one entry per unit, no more, no less, no duplicates. The UNEDITED
+    answer itself is documented independently (the input_received /
+    input_transcribed audit events) — this model only carries the
+    extraction mapping.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    meaning_unit_id: str = Field(min_length=1)
+    extracted: str | None = None
+
+
 class NavigationAssessment(BaseModel):
     """
     The Diagnostiker's structured output.
 
     The Diagnostiker evaluates an answer only as far as the steering
-    decision requires: answer clarity, navigation-relevant values, and
-    the choice of the contextually best next question. next_question_id
-    must be one of the candidates of the QuestionCandidateSet the
-    Navigator handed over — that restriction is enforced by the pipeline,
-    not by this model.
+    decision requires: answer clarity, navigation-relevant values, the
+    documented mapping between the question's required meaning units
+    and what the LLM took out of the answer(s) to answer them (Phase
+    3.2), and the choice of the contextually best next question.
+    next_question_id must be one of the candidates of the
+    QuestionCandidateSet the Navigator handed over — that restriction is
+    enforced by the pipeline, not by this model.
+
+    The run/turn identity is OWNED BY THE PIPELINE: the deterministic
+    diagnostiker sets it explicitly, and the LLM diagnostiker stamps it
+    after parsing (the LLM is deliberately NOT asked to echo the ids —
+    a small local model corrupting a strict long id like
+    ``run_20260101T000000Z_00000000`` must not be able to disqualify an
+    otherwise valid assessment). The empty defaults exist ONLY so that
+    a strict reply without the id fields still parses (defaults are not
+    re-validated against the patterns).
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    run_id: str = Field(pattern=RUN_ID_PATTERN)
-    turn_id: str = Field(pattern=TURN_ID_PATTERN)
+    run_id: str = Field(default="", pattern=RUN_ID_PATTERN)
+    turn_id: str = Field(default="", pattern=TURN_ID_PATTERN)
     answer_clarity: AnswerClarity
     # Values the rule engine (all/any/not/eq/gte/lte/threshold)
     # can consume: JSON-serializable by construction.
     navigation_values: dict[str, JsonValue] = Field(default_factory=dict)
+    # (Phase 3.2) the documented mapping between the question's required
+    # meaning units and what the Diagnostiker took out of the
+    # participant's answer(s) to answer them — one entry per requested
+    # unit (the exact coverage is enforced by the agent layer); the
+    # unedited answer itself is documented independently by the input
+    # events.
+    meaning_unit_extractions: list[MeaningUnitExtraction] = Field(
+        default_factory=list
+    )
     criterion_updates: list[CriterionUpdate] = Field(default_factory=list)
     next_question_id: str | None = None
     selection_reason: str = Field(min_length=1)
