@@ -43,6 +43,15 @@
 #   qwen3-vl-8b-instruct   vision/OCR, 50K (Apache 2.0)
 #   bge-m3                 EMBEDDING model for RAG — NOT a chat model
 #
+# LOCAL OLLAMA MODELS of the reference setup (provider: ollama —
+# `ollama list` shows what you have, `ollama pull <name>` installs a
+# missing one):
+#   llama3.2:3b    the DEFAULT (small and fast — low latency matters,
+#                  because the Diagnostiker is called on every turn)
+#   qwen3:4b       further candidate for the per-agent model split
+#   gemma3:4b      (the Phase 3.5 benchmark decides which model each
+#                  agent runs on)
+#
 # DATA PRIVACY:
 #   * Real study data must never leave this machine (plan, local-first
 #     principle): keep REAL runs on `provider: ollama`.
@@ -69,16 +78,34 @@ defaults:
   # max_attempts: 3
   # max_output_tokens: 1024
   # json_mode: false     # ask the provider for JSON output if it supports it
+  # prompt_language: en  # the language of the agent prompt's built-in
+                        # (code-constant) part: 'en' (default) or 'de'
+                        # (easily accessible for testing; Phase 3.2)
 
 # The Diagnostiker (Phase 3.2): evaluates the answer as far as the
-# steering decision requires (clarity, navigation values, next question
-# within the candidate set). Called on EVERY turn → low latency matters.
+# steering decision requires (clarity, the question's meaning-unit
+# extractions, navigation values, the next question within the
+# candidate set). Called on EVERY turn → low latency matters.
+#
+# Its system prompt has three parts (backend/interview_diagnostiker.py):
+#   1. the BUILT-IN instructions (code-pinned, bilingual): the
+#      per-agent `prompt_language` setting selects 'en' (default) or
+#      'de' — set it in `defaults` for all agents or in this block;
+#   2. your OPTIONAL additive instructions:
+#      prompts/diagnostiker_instruction.txt (researcher-editable —
+#      lines starting with '#' are comments and are stripped; a
+#      missing or comment-only file leaves the built-in behavior
+#      UNCHANGED);
+#   3. the PINNED JSON SCHEMA section (code-pinned, appended last,
+#      identical in both languages) — the exact output contract; do
+#      not restate it in your instruction file.
 # SUGGESTED CANDIDATES (final choice pending your decision):
 #   local:           the default below (real study data stays local)
 #   institution:     deepseek-v4-flash (ultra-fast reasoning, 1M context)
 # diagnostiker:
 #   provider: litellm
 #   model: deepseek-v4-flash
+#   prompt_language: de   # if you want the German built-in prompt
 diagnostiker: {}
 
 # The Sprecher (Phase 3.3): reformulates the released content without

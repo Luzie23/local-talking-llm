@@ -43,6 +43,11 @@ CONFIGURATION: study_content/llm_settings.yaml (researcher-editable,
 like study_settings.yaml) — one partial provider block per agent plus
 a `defaults` block; resolution merges provider built-ins < defaults
 < per-agent entry (later wins), see ResolvedProviderConfig.from_layers.
+Beyond the call parameters, the per-agent block may set `prompt_language`
+('en' default / 'de' for testing) — the language of the agent prompt's
+built-in (code-constant) part (Phase 3.2). The locally selectable
+Ollama models of the reference setup (llama3.2:3b [default], qwen3:4b,
+gemma3:4b) are named in LOCAL_OLLAMA_MODELS.
 
 SECRETS: API keys are NEVER stored in the YAML, never logged and never
 put into the audit events — only in the environment variable named by
@@ -59,9 +64,10 @@ failed attempt StructuredOutputError is raised — FAIL-CLOSED: no
 partially parsed result ever leaves this module.
 
 Used by: (step 3.1) tests/test_llm_clients.py, the opt-in
-tests/test_litellm_integration.py; (steps 3.2-3.4) the Diagnostiker /
-Sprecher / Validator agent implementations; (step 4) the
-Interventionsmonitor's optional LLM layer.
+tests/test_litellm_integration.py; (step 3.2) the Diagnostiker
+(backend/interview_diagnostiker.py); (steps 3.3-3.4) the Sprecher /
+Validator agent implementations; (step 4) the Interventionsmonitor's
+optional LLM layer.
 """
 from __future__ import annotations
 
@@ -70,7 +76,7 @@ import os
 import re
 import time
 from dataclasses import dataclass
-from typing import Any, Callable, Protocol, Sequence
+from typing import Any, Callable, Literal, Protocol, Sequence
 
 import yaml
 
@@ -162,6 +168,22 @@ class LLMProvider:
     ALL: tuple[str, ...] = (OLLAMA, MINIMAX, LITELLM, HUGGINGFACE)
 
 
+# The locally selectable Ollama models of this project's reference setup
+# (Phase 3.2, owner decision 2026-11-13): with a running Ollama, any of
+# them can be chosen as the local model via `model:` in
+# study_content/llm_settings.yaml — `ollama list` shows the exact names
+# installed on THIS machine, `ollama pull <name>` installs a missing
+# one. llama3.2:3b is the DEFAULT (the built-in fallback below and the
+# `defaults` block of the settings file); qwen3:4b and gemma3:4b are the
+# further candidates for the per-agent model split (plan risks 1/2 and
+# the Phase 3.5 benchmark decide which one each agent runs on).
+LOCAL_OLLAMA_MODELS: tuple[str, ...] = (
+    "llama3.2:3b",
+    "qwen3:4b",
+    "gemma3:4b",
+)
+
+
 # The per-provider built-ins (lowest precedence layer): the wire
 # endpoint, the key env var, the provider's customary default model
 # and a provider-appropriate default timeout (local Ollama inference
@@ -212,6 +234,7 @@ _GLOBAL_DEFAULTS: dict[str, Any] = {
     "max_output_tokens": 1024,
     "retry_backoff_s": 0.5,
     "json_mode": False,  # prompt-driven JSON; provider-side is opt-in
+    "prompt_language": "en",  # the agent prompt's built-in language
 }
 
 # The settings fields — the merge order of
@@ -227,6 +250,7 @@ _CONFIG_FIELDS: tuple[str, ...] = (
     "base_url",
     "api_key_env",
     "json_mode",
+    "prompt_language",
 )
 
 
@@ -278,6 +302,13 @@ class ProviderConfig(BaseModel):
         default=None,
         description="ask the provider for JSON output if it supports it",
     )
+    prompt_language: Literal["en", "de"] | None = Field(
+        default=None,
+        description=(
+            "the language of the agent prompt's built-in (code-constant) "
+            "part: 'en' (default) or 'de' (easily accessible for testing)"
+        ),
+    )
 
     @model_validator(mode="before")
     @classmethod
@@ -312,6 +343,10 @@ class ResolvedProviderConfig(BaseModel):
     base_url: str
     api_key_env: str | None = None
     json_mode: bool = False
+    # the language of the agent prompt's built-in (code-constant) part
+    # (Phase 3.2): 'en' (default) or 'de' (easily accessible for
+    # testing — the per-agent block of the settings file can set it).
+    prompt_language: str = "en"
 
     @classmethod
     def from_layers(
@@ -378,6 +413,7 @@ class ResolvedProviderConfig(BaseModel):
                 base_url=merged["base_url"],
                 api_key_env=merged["api_key_env"],
                 json_mode=merged["json_mode"],
+                prompt_language=merged["prompt_language"],
             )
         except ValidationError as exc:
             raise LLMConfigurationError(
