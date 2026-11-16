@@ -78,6 +78,12 @@ def _valid_assessment_dict(run_id: str, turn_id: str) -> dict:
         "turn_id": turn_id,
         "answer_clarity": "CLEAR",
         "navigation_values": {"v_mood": True},
+        # the documented meaning-unit mapping (Phase 3.2): one entry
+        # per requested unit — a short verbatim quote or null.
+        "meaning_unit_extractions": [
+            {"meaning_unit_id": "mu_mood", "extracted": "ja, seit Wochen"},
+            {"meaning_unit_id": "mu_duration", "extracted": None},
+        ],
         "criterion_updates": [
             {
                 "criterion_id": "c_anh",

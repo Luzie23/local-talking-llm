@@ -69,6 +69,7 @@ from interview_definition import (
     SectionGroup,
     ValueDeclaration,
 )
+from interview_agents import DiagnostikerContext
 from interview_navigator import (
     NavigatorError,
     ReaskKind,
@@ -183,6 +184,7 @@ class ScriptedDiagnostiker:
         question_id: str,
         transcript: str,
         candidates: QuestionCandidateSet,
+        context: DiagnostikerContext,
     ) -> NavigationAssessment:
         self.calls += 1
         if self.calls <= self._failures:
@@ -197,6 +199,7 @@ class ScriptedDiagnostiker:
             turn_id=turn_id,
             answer_clarity=clarity,
             navigation_values=dict(self._values),
+            meaning_unit_extractions=[],
             criterion_updates=[],
             next_question_id=None,
             selection_reason=(

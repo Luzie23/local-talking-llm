@@ -64,6 +64,7 @@ from contracts import (
     InputReceivedEvent,
     InputTranscribedEvent,
     Modality,
+    ModelFailureEvent,
     MonitorResult,
     NavigationAssessment,
     PromptInjectionSignal,
@@ -84,20 +85,29 @@ from contracts import (
     ValidationReason,
     new_run_id,
 )
+from interview_agents import DiagnostikerContext
 from interview_definition import (
     InterviewDefinition,
     Jump,
+    MeaningUnit,
     QuestionDefinition,
     QuestionGroup,
     SectionGroup,
     ValueDeclaration,
 )
+from interview_diagnostiker import LLMDiagnostiker
 from interview_navigator import NavigatorError
 from interview_supervisor import (
     DEFAULT_ABORT_CLOSING_TEXT,
     DEFAULT_CLOSING_TEXT,
     DEFAULT_SAFETY_HINT_TEXT,
     InterviewSupervisor,
+)
+from llm_clients import (
+    FakeLLM,
+    LLMCallError,
+    ResolvedProviderConfig,
+    StructuredLLMClient,
 )
 from store import RunStateRepository
 
@@ -206,6 +216,7 @@ class UnclearThenClearDiagnostiker:
         question_id: str,
         transcript: str,
         candidates: QuestionCandidateSet,
+        context: DiagnostikerContext,
     ) -> NavigationAssessment:
         self.calls += 1
         clarity = (
@@ -216,6 +227,7 @@ class UnclearThenClearDiagnostiker:
             turn_id=turn_id,
             answer_clarity=clarity,
             navigation_values={},
+            meaning_unit_extractions=[],
             criterion_updates=[],
             next_question_id=None,
             selection_reason=(
@@ -1073,6 +1085,260 @@ class TestPersistence(PipelineTestCase):
             self.assertIn("turn_started", types)
             self.assertIn("delivery_delivered", types)
             self.assertIn("state_transition", types)
+
+
+def make_llm_pipeline_definition() -> InterviewDefinition:
+    """
+    Three questions in one all_required group; sq_a carries two
+    required meaning units (the Diagnostiker's extraction contract).
+    """
+    return InterviewDefinition(
+        definition_version=DEFINITION_VERSION,
+        guide_id="pipe_guide",
+        title="LLM Pipeline Test Guide",
+        values=[ValueDeclaration(name="v_mood", type="bool")],
+        sections=[
+            SectionGroup(
+                id="sec_1",
+                title="Mood",
+                children=[
+                    QuestionGroup(
+                        id="qg_1",
+                        title="Core",
+                        strategy="all_required",
+                        questions=[
+                            QuestionDefinition(
+                                id="sq_a",
+                                text="Ist Ihre Stimmung gesenkt?",
+                                meaning_units=[
+                                    MeaningUnit(
+                                        id="mu_a_mood",
+                                        description="that the mood is low",
+                                    ),
+                                    MeaningUnit(
+                                        id="mu_a_duration",
+                                        description="how long the mood is low",
+                                    ),
+                                ],
+                            ),
+                            QuestionDefinition(
+                                id="sq_b", text="Schlafen Sie schlecht?"
+                            ),
+                            QuestionDefinition(id="sq_c", text="Essen Sie wenig?"),
+                        ],
+                    ),
+                ],
+            ),
+        ],
+    )
+
+
+class TestLLMDiagnostikerPipeline(PipelineTestCase):
+    """
+    Phase 3.2 through the pipeline: the LLM Diagnostiker (here: the
+    real LLMDiagnostiker on top of a scripted FakeLLM caller) evaluates
+    the answer, records the meaning-unit extractions (the audit trail)
+    and selects the next question from the Navigator's candidate set.
+    The scripted caller proves the contract end to end: the UNCLEAR ->
+    re-ask -> CLEAR cycle with the WInf-inspired item-turn history in
+    the second evaluation prompt; a valid next-question choice is
+    honored (even a non-head one); a null choice falls back to the
+    deterministic head; a technical model failure triggers the failure
+    policy (the question stays in flight, the participant is asked to
+    resend) and the retry succeeds on the next input.
+    """
+
+    def _make_llm_supervisor(self, responses, run_id="run_20260101T000000Z_00000000", **kwargs):
+        """
+        A Supervisor whose Diagnostiker is the real LLMDiagnostiker on
+        top of a scripted FakeLLM caller. Returns (supervisor, fake).
+        """
+        config = ResolvedProviderConfig(
+            provider="ollama",
+            model="llama3.2:3b",
+            temperature=0.0,
+            timeout_s=300.0,
+            max_attempts=1,
+            max_output_tokens=512,
+            retry_backoff_s=0.0,
+            base_url="http://localhost:11434/v1",
+        )
+        fake = FakeLLM(responses)
+        client = StructuredLLMClient("diagnostiker", config, caller=fake)
+        sup = self.make_supervisor(
+            definition=make_llm_pipeline_definition(),
+            run_id=run_id,
+            diagnostiker=LLMDiagnostiker(client),
+            **kwargs,
+        )
+        return sup, fake
+
+    def _assessment(
+        self,
+        run_id: str,
+        turn: str,
+        clarity: str,
+        next_question_id: str | None = None,
+        extractions: list[dict] | None = None,
+    ) -> str:
+        """The scripted assessment JSON the FakeLLM caller returns."""
+        if extractions is None:
+            extractions = [
+                {"meaning_unit_id": "mu_a_mood", "extracted": None},
+                {"meaning_unit_id": "mu_a_duration", "extracted": None},
+            ]
+        return json.dumps(
+            {
+                "run_id": run_id,
+                "turn_id": turn,
+                "answer_clarity": clarity,
+                "navigation_values": {},
+                "meaning_unit_extractions": extractions,
+                "criterion_updates": [],
+                "next_question_id": next_question_id,
+                "selection_reason": "pipeline test selection",
+            }
+        )
+
+    def test_unclear_reask_clear_cycle_with_item_turn_history(self):
+        responses = [
+            # turn_002: the first (UNCLEAR) answer -> the re-ask.
+            self._assessment("run_20260101T000000Z_00000000", "turn_002", "UNCLEAR"),
+            # turn_003: the re-asked answer is CLEAR; the agent's
+            # choice sq_c is honored (the head would be sq_b).
+            self._assessment(
+                "run_20260101T000000Z_00000000",
+                "turn_003",
+                "CLEAR",
+                next_question_id="sq_c",
+                extractions=[
+                    {"meaning_unit_id": "mu_a_mood", "extracted": "Stimmung gesenkt"},
+                    {"meaning_unit_id": "mu_a_duration", "extracted": "seit März"},
+                ],
+            ),
+            # turn_004: the answer to sq_c -> then sq_b.
+            self._assessment("run_20260101T000000Z_00000000", "turn_004", "CLEAR", extractions=[]),
+            # turn_005: the answer to sq_b -> completion.
+            self._assessment("run_20260101T000000Z_00000000", "turn_005", "CLEAR", extractions=[]),
+        ]
+        sup, fake = self._make_llm_supervisor(responses)
+        out0 = sup.start()
+        self.assertEqual(out0.question_id, "sq_a")
+
+        # the UNCLEAR answer: the SAME question is re-asked (FOLLOWUP)
+        # via the state machine's re-ask move (REVISED -> DELIVERED).
+        out1 = sup.receive_input("hmm, schwer zu sagen")
+        self.assertEqual(out1.question_id, "sq_a")
+        self.assertEqual(out1.delivered.kind, "followup")
+        self.assertEqual(sup.question_state("sq_a"), "DELIVERED")
+
+        # the extraction is audited (both units: not addressed):
+        diag_outputs = [
+            e
+            for e in sup.events
+            if isinstance(e, AgentOutputEvent) and e.agent is AgentName.DIAGNOSTIKER
+        ]
+        self.assertEqual(
+            {(u["meaning_unit_id"], u["extracted"])
+             for u in diag_outputs[0].parsed["meaning_unit_extractions"]},
+            {("mu_a_mood", None), ("mu_a_duration", None)},
+        )
+
+        # the CLEAR answer: the agent's choice sq_c is honored — not
+        # the deterministic head sq_b:
+        out2 = sup.receive_input("Ja, seit März, vor allem morgens.")
+        self.assertEqual(out2.question_id, "sq_c")
+        self.assertEqual(out2.delivered.text, "Essen Sie wenig?")
+
+        # the second evaluation prompt carries the WInf-inspired
+        # item-turn history (the first answer, with its turn):
+        self.assertIn("[turn_002] hmm, schwer zu sagen", fake.calls[1].user_prompt)
+
+        # the interview runs to completion (sq_b deterministically):
+        out3 = sup.receive_input("Nein.")
+        self.assertEqual(out3.question_id, "sq_b")
+        out4 = sup.receive_input("Nein, gut.")
+        self.assertIsNone(out4.question_id)
+        self.assertEqual(out4.delivered.kind, "closing")
+        self.assertEqual(sup.status, RunStatus.COMPLETED)
+
+        # the CLEAR assessment's audited extraction (both addressed):
+        diag_outputs = [
+            e
+            for e in sup.events
+            if isinstance(e, AgentOutputEvent) and e.agent is AgentName.DIAGNOSTIKER
+        ]
+        self.assertEqual(len(diag_outputs), 4)
+        self.assertEqual(
+            {(u["meaning_unit_id"], u["extracted"])
+             for u in diag_outputs[1].parsed["meaning_unit_extractions"]},
+            {
+                ("mu_a_mood", "Stimmung gesenkt"),
+                ("mu_a_duration", "seit März"),
+            },
+        )
+
+    def test_a_null_choice_falls_back_to_the_deterministic_head(self):
+        responses = [
+            # turn_002: CLEAR for sq_a, but the agent chose nothing.
+            self._assessment("run_20260101T000000Z_00000000", "turn_002", "CLEAR"),
+            # turn_003: the answer to sq_b.
+            self._assessment("run_20260101T000000Z_00000000", "turn_003", "CLEAR", extractions=[]),
+            # turn_004: the answer to sq_c.
+            self._assessment("run_20260101T000000Z_00000000", "turn_004", "CLEAR", extractions=[]),
+        ]
+        sup, _ = self._make_llm_supervisor(responses)
+        sup.start()
+        # the agent chose null: the deterministic head (sq_b) is asked.
+        out1 = sup.receive_input("Ja, seit zwei Wochen.")
+        self.assertEqual(out1.question_id, "sq_b")
+        self.assertEqual(out1.delivered.text, "Schlafen Sie schlecht?")
+        out2 = sup.receive_input("Nein.")
+        self.assertEqual(out2.question_id, "sq_c")
+        out3 = sup.receive_input("Ja.")
+        self.assertIsNone(out3.question_id)
+        self.assertEqual(out3.delivered.kind, "closing")
+        self.assertEqual(sup.status, RunStatus.COMPLETED)
+
+    def test_a_model_failure_keeps_the_question_in_flight_and_recovers(self):
+        responses = [
+            # turn_002: a technical model failure (no state changes).
+            LLMCallError("model timed out"),
+            # turn_003: the SAME question, the resent input.
+            self._assessment("run_20260101T000000Z_00000000", "turn_003", "CLEAR"),
+            self._assessment("run_20260101T000000Z_00000000", "turn_004", "CLEAR", extractions=[]),
+            self._assessment("run_20260101T000000Z_00000000", "turn_005", "CLEAR", extractions=[]),
+        ]
+        sup, _ = self._make_llm_supervisor(responses)
+        sup.start()
+        out1 = sup.receive_input("Ja.")
+        self.assertTrue(out1.model_failure)
+        self.assertEqual(out1.consecutive_model_failures, 1)
+        # the failure outcome doesn't name a question — the in-flight
+        # question stays in flight (DELIVERED) and the failure hint is
+        # delivered:
+        self.assertIsNone(out1.question_id)
+        self.assertEqual(out1.delivered.kind, "feedback")
+        self.assertEqual(sup.question_state("sq_a"), "DELIVERED")
+        # the model failure is audited:
+        self.assertTrue(
+            any(
+                isinstance(e, ModelFailureEvent) and e.turn_id == "turn_002"
+                for e in sup.events
+            )
+        )
+        # the resend works — the same question is evaluated on the new
+        # turn, and the interview proceeds normally from there:
+        out2 = sup.receive_input("Ja, seit März, vor allem morgens.")
+        self.assertFalse(out2.model_failure)
+        self.assertEqual(out2.consecutive_model_failures, 0)
+        self.assertEqual(out2.question_id, "sq_b")
+        out3 = sup.receive_input("Nein.")
+        self.assertEqual(out3.question_id, "sq_c")
+        out4 = sup.receive_input("Ja.")
+        self.assertIsNone(out4.question_id)
+        self.assertEqual(out4.delivered.kind, "closing")
+        self.assertEqual(sup.status, RunStatus.COMPLETED)
 
 
 if __name__ == "__main__":
