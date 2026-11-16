@@ -51,6 +51,8 @@ from contracts import (
     AnswerClarity,
     ApprovedContentPackage,
     ContentPiece,
+    EpisodeDeclaration,
+    EpisodeIdentityAssessment,
     InputIntent,
     MonitorResult,
     Modality,
@@ -208,6 +210,16 @@ class Diagnostiker(Protocol):
     (WInf-inspired), the episode context); the input's INTENT is NOT
     part of it (the monitor measures it; the deterministic steering
     table consumes it).
+
+    Second prompt mode (RECONSTRUCTION_PLAN.md Phase 3 — the
+    NAVIGATION prompt mode): the episode-identity judgment. The
+    Diagnostiker is the only LLM that interacts with the interview as
+    a whole — it judges whether a newly declared (dynamic) past
+    episode refers to the SAME real episode as one of the already
+    declared ones (its verdict arrives as the Navigator's
+    EpisodeDecision and is applied by the Supervisor through the
+    run's episode-registry operations — a "same" verdict merges the
+    declarations, the earlier one canonical).
     """
 
     def assess(
@@ -223,6 +235,24 @@ class Diagnostiker(Protocol):
         Evaluate one participant answer for the delivered question
         (Phase 3.2: with the meaning-unit mapping and the re-ask /
         item-turn context).
+        """
+        ...
+
+    def judge_episode_identity(
+        self,
+        run_id: str,
+        turn_id: str,
+        new_episode: EpisodeDeclaration,
+        existing_episodes: tuple[EpisodeDeclaration, ...],
+    ) -> EpisodeIdentityAssessment:
+        """
+        Judge the identity of a newly declared (dynamic) past episode
+        (the NAVIGATION prompt mode): does it refer to the SAME real
+        episode as one of the already declared ones
+        (`existing_episodes`)? `same_episode_id` is one of the
+        handed-over ids or None (a distinct, new episode) — the
+        membership restriction is enforced by the pipeline (the
+        Supervisor), not by this interface.
         """
         ...
 
@@ -309,9 +339,11 @@ class StubDiagnostiker:
     documents no meaning-unit mapping, proposes no criterion updates
     and makes no next-question choice — the interview advances via the
     Navigator's deterministic fallback ordering (postorder + the
-    definition's jumps). It stays the pure/deterministic DEFAULT wiring
-    (the LLM implementation, Phase 3.2, is backend/
-    interview_diagnostiker.py).
+    definition's jumps). Its episode-identity judgment is the
+    deterministic conservative default: every newly declared episode
+    is a NEW episode (the stub never merges — the LLM implementation,
+    Phase 3, is backend/interview_diagnostiker.py). It stays the
+    pure/deterministic DEFAULT wiring.
     """
 
     def assess(
@@ -335,6 +367,32 @@ class StubDiagnostiker:
                 f"diagnostiker stub: answer to {question_id} recorded, "
                 "no criterion change (the LLM implementation, Phase 3.2, "
                 "is backend/interview_diagnostiker.py)"
+            ),
+        )
+
+    def judge_episode_identity(
+        self,
+        run_id: str,
+        turn_id: str,
+        new_episode: EpisodeDeclaration,
+        existing_episodes: tuple[EpisodeDeclaration, ...],
+    ) -> EpisodeIdentityAssessment:
+        """
+        The deterministic identity judgment (the conservative
+        default): the newly declared episode is a NEW episode — the
+        stub never merges (a wrong merge would silently skip the
+        re-ask; the LLM implementation, Phase 3, is backend/
+        interview_diagnostiker.py).
+        """
+        return EpisodeIdentityAssessment(
+            run_id=run_id,
+            turn_id=turn_id,
+            same_episode_id=None,
+            reasoning=(
+                f"diagnostiker stub: no LLM identity judgment - the "
+                f"declaration {new_episode.id} is treated as a NEW "
+                "episode (the deterministic conservative default; the "
+                "stub never merges)"
             ),
         )
 

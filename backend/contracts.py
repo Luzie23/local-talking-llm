@@ -702,6 +702,70 @@ class NavigationAssessment(BaseModel):
     selection_reason: str = Field(min_length=1)
 
 
+class EpisodeDeclaration(BaseModel):
+    """
+    One episode declaration as handed to the episode-identity judgment
+    (the Diagnostiker's NAVIGATION prompt mode, RECONSTRUCTION_PLAN.md
+    Phase 3): the episode's id (stable — assigned by the run's episode
+    registry; a merged declaration is resolved to its canonical id
+    BEFORE it is handed over), the clinician's label (may be absent),
+    and the participant's verbatim framings (the run's episode aliases
+    — the reference material for the identity judgment).
+    `trigger_question` / `trigger_answer` name the question and the
+    participant's verbatim answer in which the declaration arose (set
+    for the NEWLY declared episode only — None for the already
+    declared ones; the unedited answer stays documented independently
+    by the input events — this is the LLM's prompt context only).
+
+    The DATA (label, framings, the trigger question/answer) always
+    stays verbatim in the participant's / clinician's language.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    id: str = Field(min_length=1)
+    label: str | None = None
+    aliases: tuple[str, ...] = ()
+    trigger_question: str | None = None
+    trigger_answer: str | None = None
+
+
+class EpisodeIdentityAssessment(BaseModel):
+    """
+    The Diagnostiker's structured output of the NAVIGATION prompt
+    mode (RECONSTRUCTION_PLAN.md, Phase 3 — the episode-identity
+    judgment): does the newly declared (dynamic) past episode refer
+    to the SAME real episode as one of the already declared ones?
+
+    `same_episode_id` is one of the already declared episode ids the
+    pipeline handed over — or None (a distinct, NEW episode). The
+    membership restriction is enforced by the pipeline (the agent's
+    fail-closed validator), not by this model. `reasoning` is the
+    documented verdict: one short sentence naming the decisive facts.
+    A wrong identity verdict can steer the interview into a
+    diagnostically different path (the re-entered battery is
+    re-answered and the answers may differ) — the reasoning is the
+    audit trail of the judgment and is logged on every verdict (the
+    agent output event; the merge cause for a "same" verdict).
+
+    The run/turn identity is OWNED BY THE PIPELINE (the same
+    convention as NavigationAssessment): the deterministic
+    diagnostiker sets it explicitly, and the LLM diagnostiker stamps
+    it after parsing (the LLM is deliberately NOT asked to echo the
+    ids — a small local model corrupting a strict long id must not be
+    able to disqualify an otherwise valid verdict). The empty
+    defaults exist ONLY so that a strict reply without the id fields
+    still parses (defaults are not re-validated against the patterns).
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    run_id: str = Field(default="", pattern=RUN_ID_PATTERN)
+    turn_id: str = Field(default="", pattern=TURN_ID_PATTERN)
+    same_episode_id: str | None = None
+    reasoning: str = Field(min_length=1)
+
+
 class QuestionCandidate(BaseModel):
     """One question that is currently admissible as the next question."""
 

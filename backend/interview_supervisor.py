@@ -17,10 +17,16 @@ the group consequences:
   * the EPISODE re-entry (OFQ-1): a pending dynamic episode jump is
     decided — DETERMINISTICALLY by the auto policy
     (auto_episode_decisions=True, the default: the atomic
-    simulation/flow) or by the LLM-driven
-    apply_episode_decision() (auto_episode_decisions=False) — and the
-    locked target is re-asked FOR the episode (reenter_episode:
-    context switch, mood bootstrap, question re-opens, reservation),
+    simulation/flow), manually via complete_pending_episode() (the
+    clinician's verdict, auto_episode_decisions=False) or by the
+    Diagnostiker's LLM identity judgment (judge_pending_episode, the
+    NAVIGATION prompt mode: the verdict is applied through the
+    run's episode-registry operations — a "same" verdict merges the
+    declarations, the earlier one canonical, and the jump is
+    ignored + logged; a technical failure keeps the pending state
+    open and fails loudly) — and the locked target is re-asked FOR
+    the episode (reenter_episode: context switch, mood bootstrap,
+    question re-opens, reservation),
   * the SCID A52 ESCALATION force-coding (OFQ-7): the escalation jump
     onto qg_a39 force-codes the mania duration criterion and the
     symptom threshold SATISFIED in the active context ("code A30 with
@@ -86,7 +92,12 @@ WInf-inspired re-ask state and item-turn history, the active episode
 context) and — on the PROCEED path — honors a VALID
 `next_question_id` from the Navigator's live candidate set, falling
 back to the deterministic head (with an audit note) when the choice
-is absent or no longer admissible. The WInf-inspired bookkeeping
+is absent or no longer admissible. The same agent also judges the
+identity of a newly declared past episode (the NAVIGATION prompt
+mode, judge_pending_episode): a technical failure of that call logs
+the model_failure event, keeps the PENDING state open and fails
+loudly (no silent decision — the clinician retries or decides
+manually). The WInf-inspired bookkeeping
 behind that (per-question item-turn history, last re-ask kind, the
 per-kind re-ask counters) is in-memory SUPERVISOR state — it is
 reset when the question leaves the in-flight state (close / skip / a
@@ -108,6 +119,8 @@ from contracts import (
     ContentPiece,
     ContentSource,
     CriterionStatus,
+    EpisodeDeclaration,
+    EpisodeIdentityAssessment,
     DeliveryDeliveredEvent,
     DeliveryReservedEvent,
     DeliveryValidatedEvent,
@@ -396,7 +409,9 @@ class InterviewSupervisor:
         self._started = False
         # the source question of a PENDING dynamic episode jump (the
         # LLM-driven mode; set when a PENDING_EPISODE outcome is
-        # returned, consumed by complete_pending_episode).
+        # returned — by _apply_group_completion, the single producer —
+        # and consumed by complete_pending_episode /
+        # judge_pending_episode).
         self._pending_source: str | None = None
         # (WInf-inspired) the steering / failure-policy bookkeeping —
         # operational state of the PIPELINE (not of the run's state
@@ -752,6 +767,12 @@ class InterviewSupervisor:
             return self._finish_out_of_scope(source_id, resolution)
         if resolution.pending_episode:
             if not self._auto_episode_decisions:
+                # track the pending state HERE (the single producer of
+                # PENDING_EPISODE outcomes) — so the RAW step API
+                # (apply_answer) and the TURN API (receive_input) keep
+                # it consistent; consumed by complete_pending_episode /
+                # judge_pending_episode:
+                self._pending_source = source_id
                 return SupervisorOutcome(
                     kind=SupervisorOutcome.PENDING_EPISODE,
                     pending_source=source_id,
@@ -1834,19 +1855,39 @@ class InterviewSupervisor:
         self, decision: EpisodeDecision
     ) -> TurnOutcome:
         """
-        The LLM-driven episode mode (auto_episode_decisions=False):
-        apply the Diagnostiker's EpisodeDecision to the PENDING
-        dynamic episode jump (pending_source) and continue — the
-        re-asked question (or the completion) goes through the full
-        Sprecher -> Validator -> Output chain.
+        Complete the PENDING dynamic episode jump with a MANUAL
+        EpisodeDecision (the clinician's decision, OFQ-1,
+        auto_episode_decisions=False): the re-asked question (or the
+        completion) goes through the full Sprecher -> Validator ->
+        Output chain. The LLM-driven variant is
+        judge_pending_episode() (the Diagnostiker's NAVIGATION prompt
+        mode — the identity judgment; a technical failure there keeps
+        the PENDING state open and fails loudly, no silent decision).
         """
         self._require_active_run()
         if self._pending_source is None:
             raise NavigatorError("no episode decision is pending")
-        source = self._pending_source
-        self._pending_source = None
         turn = self._new_turn()
         self._emit_turn_started(turn)
+        return self._finish_pending_episode(turn, decision)
+
+    def _finish_pending_episode(
+        self, turn: str, decision: EpisodeDecision
+    ) -> TurnOutcome:
+        """
+        The shared completion of the PENDING dynamic episode jump
+        (both entry points: the manual decision
+        (complete_pending_episode) and the LLM-driven judgment
+        (judge_pending_episode)): apply the decision, drain the
+        transitions, and deliver the re-asked question (or the
+        completion) through the full Sprecher -> Validator -> Output
+        chain. If the decision opens ANOTHER pending episode jump,
+        the PENDING state is re-set with the new source question.
+        """
+        source = self._pending_source
+        if source is None:
+            raise NavigatorError("no episode decision is pending")
+        self._pending_source = None
         out = self.apply_episode_decision(source, decision)
         self._drain_transitions()
         if out.kind is SupervisorOutcome.OUT_OF_SCOPE:
@@ -1875,6 +1916,195 @@ class InterviewSupervisor:
         return self._deliver_reserved_question(
             turn, out.next_question, ContentKind.QUESTION
         )
+
+    def judge_pending_episode(
+        self, new_episode_id: str, trigger_answer: str | None = None
+    ) -> TurnOutcome:
+        """
+        The LLM-driven episode decision (OFQ-1,
+        auto_episode_decisions=False): judge the identity of the
+        NEWLY declared past episode via the Diagnostiker's NAVIGATION
+        prompt mode (does it refer to the SAME real episode as an
+        already declared one?) and finish the PENDING dynamic episode
+        jump — the re-asked question (or the completion) goes through
+        the full Sprecher -> Validator -> Output chain, exactly like
+        complete_pending_episode.
+
+        The clinician's flow is the same as for the manual decision:
+        the episode is declared (run.declare_episode) and the
+        patient's framing recorded (run.record_episode_alias) BEFORE
+        this call; `trigger_answer` optionally carries the
+        participant's verbatim answer in which the declaration arose
+        (prompt context only — the unedited answer stays documented
+        independently by the input events). The verdict is applied
+        through the run's episode-registry operations (a "same"
+        verdict merges the declarations — the earlier one canonical,
+        the reasoning is the merge cause), then the resolution is
+        finished.
+
+        A TECHNICAL failure of the LLM call never decides silently:
+        the failure is logged (the model_failure audit event), the
+        PENDING state stays open, and a NavigatorError is raised —
+        the caller retries the judgment or applies a manual decision
+        via complete_pending_episode.
+        """
+        self._require_active_run()
+        if self._pending_source is None:
+            raise NavigatorError("no episode decision is pending")
+        source = self._pending_source
+        new_declaration, existing = self._episode_identity_context(
+            new_episode_id, source, trigger_answer
+        )
+        turn = self._new_turn()
+        self._emit_turn_started(turn)
+        if not existing:
+            # DETERMINISTIC SHORT-CIRCUIT: no other past episode
+            # exists — there is nothing to compare the declaration
+            # with, so the verdict (new episode) is forced; no LLM
+            # call is made.
+            decision = EpisodeDecision(
+                new_declaration.id, EpisodeDecision.NEW_EPISODE
+            )
+            return self._finish_pending_episode(turn, decision)
+        try:
+            assessment = self._diagnostiker.judge_episode_identity(
+                self.run_id, turn, new_declaration, existing
+            )
+        except (NavigatorError, IllegalTransitionError):
+            # internal pipeline errors fail loudly — they are not
+            # technical (model) failures.
+            raise
+        except Exception as exc:  # noqa: BLE001 - the identity
+            # judgment is deliberately broad here: any agent-side
+            # failure (provider, timeout, parse) is a technical
+            # failure.
+            self._emit(
+                ModelFailureEvent(
+                    run_id=self.run_id,
+                    turn_id=turn,
+                    definition_version=(
+                        self._definition.definition_version
+                    ),
+                    agent=AgentName.DIAGNOSTIKER,
+                    detail=f"episode identity judgment failed: {exc}",
+                )
+            )
+            raise NavigatorError(
+                "the Diagnostiker's episode identity judgment failed "
+                f"({exc}) — the pending episode jump is still open: "
+                "retry judge_pending_episode, or apply a manual "
+                "decision via complete_pending_episode"
+            ) from exc
+        self._emit_agent_output(turn, AgentName.DIAGNOSTIKER, assessment)
+        # a successful agent call resets the failure count (the same
+        # convention as the answer flow):
+        self._consecutive_model_failures = 0
+        decision = self._episode_decision_from_verdict(
+            new_declaration.id, assessment
+        )
+        return self._finish_pending_episode(turn, decision)
+
+    def _episode_identity_context(
+        self,
+        new_episode_id: str,
+        source_id: str,
+        trigger_answer: str | None,
+    ) -> tuple[EpisodeDeclaration, tuple[EpisodeDeclaration, ...]]:
+        """
+        The NAVIGATION-mode input of the episode-identity judgment,
+        built from the run's episode registry: the NEWLY declared
+        episode (resolved to its canonical id — the clinician's
+        label, the patient's verbatim framings, the trigger question
+        and the optional verbatim trigger answer) and the ALREADY
+        DECLARED past episodes (canonical ids only — a merged
+        declaration is judged through its winner; the now-episode is
+        never a candidate: a newly declared past episode cannot be
+        the now-episode). An unknown episode id fails loudly
+        (NavigatorError — a navigation situation).
+        """
+        try:
+            canonical_new = self._run.canonical_episode(new_episode_id)
+        except ValueError as error:
+            raise NavigatorError(
+                f"episode identity judgment: unknown episode "
+                f"{new_episode_id!r}: {error}"
+            ) from error
+        state = self._run.episodes[canonical_new]
+        if state.kind != "past":
+            raise NavigatorError(
+                f"episode identity judgment: {canonical_new!r} is not "
+                "a past episode (the identity judgment applies to "
+                "newly declared past episodes only)"
+            )
+        question = self._definition.question_by_id(source_id)
+        answer = trigger_answer.strip() if trigger_answer else ""
+        new_declaration = EpisodeDeclaration(
+            id=canonical_new,
+            label=state.label,
+            aliases=state.aliases,
+            trigger_question=(
+                question.text if question is not None else None
+            ),
+            trigger_answer=answer or None,
+        )
+        existing = tuple(
+            EpisodeDeclaration(
+                id=episode_id,
+                label=episode.label,
+                aliases=episode.aliases,
+            )
+            for episode_id, episode in self._run.episodes.items()
+            if episode.kind == "past"
+            and episode.merged_into is None
+            and episode_id != canonical_new
+        )
+        return new_declaration, existing
+
+    def _episode_decision_from_verdict(
+        self,
+        new_episode_id: str,
+        assessment: EpisodeIdentityAssessment,
+    ) -> EpisodeDecision:
+        """
+        Convert the Diagnostiker's identity verdict into the
+        Navigator's EpisodeDecision, applying the run's episode-
+        registry operations (RECONSTRUCTION_PLAN.md: the verdict is
+        applied by the Supervisor through the run's
+        episode-registry operations):
+          * null verdict -> NEW_EPISODE for the (canonical) declared
+            episode (the target is re-asked FOR it);
+          * a matching id -> the declarations are merged into ONE
+            real episode (run.merge_episodes — the earlier one is
+            canonical, the LLM's reasoning is the cause) and the
+            verdict is SAME_EPISODE for the canonical id (the target
+            was already assessed there: the jump is ignored +
+            logged).
+        """
+        try:
+            canonical_new = self._run.canonical_episode(new_episode_id)
+            if assessment.same_episode_id is not None:
+                canonical_same = self._run.canonical_episode(
+                    assessment.same_episode_id
+                )
+        except ValueError as error:
+            raise NavigatorError(
+                "episode identity judgment: unknown episode in the "
+                f"verdict: {error}"
+            ) from error
+        if assessment.same_episode_id is None:
+            return EpisodeDecision(
+                canonical_new, EpisodeDecision.NEW_EPISODE
+            )
+        if canonical_new != canonical_same:
+            self._run.merge_episodes(
+                canonical_new,
+                canonical_same,
+                "diagnostiker: episode identity verdict - the "
+                f"declarations of {canonical_new!r} and "
+                f"{canonical_same!r} refer to the same real episode "
+                f"({assessment.reasoning})",
+            )
+        return EpisodeDecision(canonical_same, EpisodeDecision.SAME_EPISODE)
 
     # ------------------------------------------------------------------
     # the pipeline's audit events (the single writer logs EVERYTHING)
