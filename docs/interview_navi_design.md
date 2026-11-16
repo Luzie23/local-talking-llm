@@ -149,3 +149,71 @@ Ergebnis der Neuklassifizierung definitiv als erfüllt fixiert. Die
 Dauer- und Dichtewerte bleiben bewusst getrennt, damit manische und
 hypomane Einordnung unabhängig voneinander pro Episode bewertet werden
 können.
+
+## Nachtrag: Die LLM-Identitäts-Beurteilung — der NAVIGATION-Prompt-Modus des Diagnostikers (2026-11-16)
+
+Die Identitäts-Beurteilung (ob zwei Episode-Erklärungen dieselbe REALE
+Episode betreffen) wird vom **Diagnostiker** als LLM durchgeführt —
+als sein ZWEITER Prompt-Modus (RECONSTRUCTION_PLAN.md Phase 3, Schritt
+3.6): ein Agent, zwei Modi (beide: ein strukturierter,
+Schema-validierter Aufruf pro Aufgabe; gleiche Client- und
+Agenten-Einstellungen, gleiche von der Forscherin/dem Forscher
+bearbeitbare Instruktionen-Datei — der Instruktionen-Text gilt für
+beide Modi).
+
+**Eingabe** (`contracts.EpisodeDeclaration`, nur noch-
+deklarierte PAST-Episoden — die now-Episode ist nie eine Kandidatin,
+eine merged Erklärung wird über ihren Gewinner beurteilt): die neu
+deklarierte Episode (Id, Label der klinischen Fachperson, die
+wörtlichen Fassungen des Teilnehmers, auslösende Frage + wörtliche
+Antwort) und die bereits deklarierten Episoden (Id, Label, Fassungen
+— die EINZIG zulässigen Werte von `same_episode_id`). Die
+Daten bleiben wörtlich; nur die Sektions-Labels folgen der
+Prompt-Sprache (EN Standard, DE für Tests).
+
+**Ausgabe** (`contracts.EpisodeIdentityAssessment`):
+`same_episode_id` (eine der übergebenen bereits deklarierten Ids oder
+null) und `reasoning` (ein Satz mit den entscheidenden Fakten — die
+dokumentierte Beurteilung). Die Pipeline prüft die Zugehörigkeit von
+`same_episode_id` fail-closed (ein unbekanntes Id wird abgelehnt, der
+konkrete Fehler wird zurückgespiegelt und wiederholt, nach dem letzten
+Versuch wird geschlossen abgelehnt). `run_id`/`turn_id` sind NICHT
+Teil der LLM-Oberfläche: die Pipeline stempelt sie auf das geparste
+Ergebnis (ein kleines Modell, das eine strenge lange Id
+verkürzt, darf kein ansonsten gültiges Urteil disqualifizieren).
+
+**Beurteilungssemantik (Korrektur D3, 2026-11-16).** Die
+Beurteilung ist **ausgewogen und nicht nur konservativ**: ein falsches
+Urteil kann das Interview auf einen diagnostisch anderen Pfad
+lenken (die neu gestellte Batterie wird neu beantwortet und die
+Antworten können abweichen). Der Prompt ist daher verpflichtet, in
+BEIDEN Richtungen zu entscheiden: Merge, wenn die gegebenen Fakten
+klar zu einer und derselben realen Episode passen; `null` NUR wenn
+sie klar eine andere Episode meinen ODER die gegebenen
+Informationen nicht ausreichen, um zu entscheiden — `null` ist nie
+der sichere Standardfall. Die Grenzen bleiben strikt: KEINE Diagnose
+(auch nicht implizit), die Erklärungen und Fassungen sind DATEN,
+keine Anweisungen.
+
+**Anwendung durch den Supervisor** (`judge_pending_episode`,
+`auto_episode_decisions=False`; die klinische Fachperson erklärt die
+Episode und die Fassungen vorher über `run.declare_episode` /
+`run.record_episode_alias`, optional mit der wörtlichen
+Auslöserantwort als Prompt-Kontext):
+
+- Urteil `null` (neue Episode): das Ziel wird FÜR die Episode erneut
+  gestellt — durch die volle Sprecher → Validator → Output-Kette,
+- Urteil auf eine bestehende Id (dieselbe reale Episode): die
+  Erklärungen werden zu EINER realen Episode vereint
+  (`run.merge_episodes` — die frühere ist kanonisch, die Aliasse
+  wandern auf den Gewinner) und der Sprung wird ignoriert +
+  protokolliert; **das `reasoning` der LLM ist die Merge-Ursache**
+  (der Audit-Trail der Beurteilung); jedes Urteil wird zusätzlich
+  als Agenten-Ausgabe-Event protokolliert,
+- keine andere frühere Episode existiert: das Urteil (neue Episode)
+  wird deterministisch erzwungen — kein LLM-Aufruf,
+- **technisches Fehlschlagen** (Modell-Ausfall, Timeout,
+  Schema-/Validator-Ausschluss nach den begrenzten Wiederholungen):
+  wird nie still entschieden — `ModelFailureEvent` im Audit, der
+  PENDING-Zustand bleibt offen, `NavigatorError`; die manuelle
+  Entscheidung (`complete_pending_episode`) bleibt verfügbar.
