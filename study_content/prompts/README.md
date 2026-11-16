@@ -19,3 +19,15 @@ Lines starting with "#" in the .txt files are comments for you and are
 stripped out before the text is sent to the model — edit the instructions
 below them freely, or copy one of the files to create a new profile (and
 add a matching entry to `profiles.yaml`).
+
+## The LLM Diagnostiker instruction file
+
+`diagnostiker_instruction.txt` is NOT a profile: it is the optional
+additive instruction file of the new pipeline's LLM Diagnostiker
+(RECONSTRUCTION_PLAN.md Phase 3.2, see `study_content/llm_settings.yaml`).
+Lines starting with "#" are comments and are stripped; a missing or
+comment-only file leaves the built-in behavior unchanged (the shipped
+file is comments only). Your file may ADD study-specific instructions —
+the built-in instructions (bilingual, `prompt_language` selects en/de)
+and the pinned JSON output schema section (appended last, identical in
+both languages) are code constants and always apply.

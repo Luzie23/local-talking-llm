@@ -1,0 +1,73 @@
+# DIAGNOSTIKER INSTRUCTION FILE (PHASE 3.2)
+# ==========================================
+#
+# What this file is:
+#   Extra, study-specific instructions for the Diagnostiker (the agent
+#   that evaluates each participant answer: answer clarity, the
+#   documented meaning-unit extraction, the navigation values, and the
+#   choice of the next question from the candidate set). It is ADDITIVE:
+#   it may refine HOW the agent works for YOUR study, but it may never
+#   override the strict limits or the output schema (those are
+#   code-pinned in backend/interview_diagnostiker.py).
+#
+# How it is read (the same convention as the other prompt files):
+#   * Lines starting with "#" are comments for you and are stripped
+#     before the text is sent to the model — the text below them (if
+#     any) is what the model sees.
+#   * A MISSING or comment-only file (the shipped state) means the
+#     BUILT-IN behavior is used unchanged — nothing is missing.
+#
+# The language of the built-in (code-constant) part of the prompt:
+#   * ENGLISH is the DEFAULT. To use GERMAN (easily accessible for
+#     testing and prompt work), set `prompt_language: de` in the
+#     `diagnostiker:` block of study_content/llm_settings.yaml:
+#
+#       diagnostiker:
+#         prompt_language: de
+#
+#   * The dynamic part of the prompt (the question text, the answer,
+#     the candidate texts) always stays in the participant's /
+#     definition's language — only the labels follow the setting.
+#   * The JSON SCHEMA SECTION is code-pinned and language-independent
+#     (appended last to the prompt in both languages): do not try to
+#     restate or override the schema in this file.
+#
+# What the built-in prompt already enforces (do NOT contradict it):
+#   * navigation ONLY — no intent judgment (skip requests / refusals /
+#     off-topic input are handled by the monitor + deterministic
+#     steering), no diagnostic statements, no comments to the
+#     participant — the agent emits only the JSON object;
+#   * meaning_unit_extractions: exactly one entry per required meaning
+#     unit, with a short VERBATIM quote from the participant's words
+#     (or null when the unit was not addressed);
+#   * navigation_values: only the declared values, only values the
+#     answer actually supports;
+#   * next_question_id: only from the candidate set (or null when it
+#     is empty);
+#   * criterion bookkeeping is NOT the agent's task: it never assesses
+#     criteria and never emits criterion updates (the pipeline's
+#     deterministic criterion engine owns it).
+#
+# How to optimize / test the prompt:
+#   1. Unit tests (no model needed):
+#      pytest tests/test_interview_diagnostiker.py
+#      covers the prompt construction (en/de), this file's loading
+#      (comments stripped, missing/empty file = default behavior), and
+#      the fail-closed validation (schema, candidate set, exact
+#      meaning-unit coverage, empty criterion_updates) against the
+#      FakeLLM.
+#   2. Real-model smoke test (opt-in, local Ollama): run
+#      RUN_REAL_OLLAMA=1 pytest tests/test_interview_diagnostiker.py -v -k smoke
+#      with a running `ollama serve` and `ollama pull llama3.2:3b`
+#      (or qwen3:4b / gemma3:4b — set `model:` accordingly in
+#      study_content/llm_settings.yaml; `ollama list` shows what is
+#      installed). Without the environment variable (or without a
+#      running Ollama) the smoke test is skipped.
+#   3. Local-first data principle: real study data must never leave
+#      this machine — keep REAL runs on `provider: ollama` (see
+#      study_content/llm_settings.yaml). Cloud providers are
+#      test-only.
+#
+# Ship state: comments only — the built-in behavior is active.
+# Your instruction can follow now, in plain text (do not start the 
+#       line with #, for them to be read and added to the prompt):

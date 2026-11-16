@@ -25,10 +25,31 @@ this file.
   wording, for standardized instruments) and `flexible_conversational`
   (warmer tone, smoothly rewords the transition to the next question).
   Which profile a guide uses is set by that guide's `behavior_profile`
-  field. See `prompts/README.md`.
+  field. See `prompts/README.md`. There is one more file in there,
+  `diagnostiker_instruction.txt`: your OPTIONAL additive instructions
+  for the LLM Diagnostiker of the new pipeline (a different mechanism
+  from the profiles above — see `llm_settings.yaml`). `#` lines are
+  comments and are stripped; a missing or comment-only file leaves the
+  built-in behavior unchanged.
 
 - **`study_settings.yaml`** — small overall settings: interview language,
   which interview guide is active, which TTS voice is used.
+
+- **`llm_settings.yaml`** — the per-agent language-model configuration of
+  the new pipeline: which provider and model each agent (Diagnostiker,
+  Sprecher, Validator, Monitor) talks to. Local-first by default
+  (`provider: ollama`, `model: llama3.2:3b` — real study data never leaves
+  this machine); the institution's LiteLLM proxy and the cloud providers
+  are available for testing. A per-agent block can also set
+  `prompt_language` (`en` default / `de`) — the language of that agent's
+  built-in prompt. API keys are never stored here (only the
+  environment-variable name). The file carries extensive inline comments.
+
+- **`steering_settings.yaml`** — the deterministic steering policy
+  (WInf-inspired): the re-ask budgets per kind (clarification, redirect,
+  gentle follow-up, rephrasing, skip probes) and the technical model
+  failure behavior. Every key has a built-in default — the file only
+  needs the values you want to change.
 
 - **`safety_keywords.yaml`** — a plain, transparent keyword list (one per
   language, e.g. `de`/`en`) checked against the *participant's own words
