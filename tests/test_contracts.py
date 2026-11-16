@@ -312,6 +312,111 @@ class TestCandidateSet(unittest.TestCase):
         self.assertTrue(set_.is_empty())
 
 
+class TestEpisodeIdentityContracts(unittest.TestCase):
+    """
+    The boundary types of the Diagnostiker's NAVIGATION prompt mode
+    (Phase 3 — the episode-identity judgment): the episode
+    declarations handed to the judgment and the structured verdict.
+    """
+
+    def test_minimal_declaration(self):
+        # the id is the only required field — the clinician's label,
+        # the patient's framings and the trigger question/answer are
+        # all optional (may be absent):
+        declaration = contracts.EpisodeDeclaration(id="ep_1")
+        self.assertIsNone(declaration.label)
+        self.assertEqual(declaration.aliases, ())
+        self.assertIsNone(declaration.trigger_question)
+        self.assertIsNone(declaration.trigger_answer)
+
+    def test_full_declaration_round_trips(self):
+        declaration = contracts.EpisodeDeclaration(
+            id="ep_2",
+            label="the spring period",
+            aliases=("the month before uni", "may 2026"),
+            trigger_question="Sleep bad?",
+            trigger_answer="yes, in the month before I started uni",
+        )
+        data = declaration.model_dump(mode="json")
+        self.assertEqual(
+            contracts.EpisodeDeclaration.model_validate(data).model_dump(
+                mode="json"
+            ),
+            data,
+        )
+
+    def test_declaration_rejects_unknown_fields(self):
+        with self.assertRaises(ValidationError):
+            contracts.EpisodeDeclaration(id="ep_1", extra="x")
+
+    def test_minimal_verdict(self):
+        # the run/turn identity is OWNED BY THE PIPELINE: the defaults
+        # exist only so that a strict reply without the id fields still
+        # parses (the LLM is not asked to echo the ids — the pipeline
+        # stamps them). null = a new episode / an insufficient
+        # judgment; `reasoning` is the documented verdict.
+        verdict = contracts.EpisodeIdentityAssessment(
+            reasoning="different periods: may 2026 vs march 2026"
+        )
+        self.assertEqual(verdict.run_id, "")
+        self.assertEqual(verdict.turn_id, "")
+        self.assertIsNone(verdict.same_episode_id)
+
+    def test_pipeline_stamped_verdict_round_trips(self):
+        verdict = contracts.EpisodeIdentityAssessment(
+            run_id=new_run_id(),
+            turn_id=turn_id(2),
+            same_episode_id="ep_1",
+            reasoning="same period: march 2026 = the month before uni",
+        )
+        data = verdict.model_dump(mode="json")
+        self.assertEqual(
+            contracts.EpisodeIdentityAssessment.model_validate(
+                data
+            ).model_dump(mode="json"),
+            data,
+        )
+
+    def test_verdict_id_patterns_are_enforced(self):
+        with self.assertRaises(ValidationError):
+            contracts.EpisodeIdentityAssessment(
+                run_id="not-a-run-id",
+                turn_id=turn_id(1),
+                reasoning="x",
+            )
+        with self.assertRaises(ValidationError):
+            contracts.EpisodeIdentityAssessment(
+                run_id=new_run_id(),
+                turn_id="not-a-turn-id",
+                reasoning="x",
+            )
+
+    def test_verdict_reasoning_is_required(self):
+        with self.assertRaises(ValidationError):
+            contracts.EpisodeIdentityAssessment(
+                run_id=new_run_id(),
+                turn_id=turn_id(1),
+                reasoning="",
+            )
+
+    def test_verdict_rejects_unknown_fields(self):
+        with self.assertRaises(ValidationError):
+            contracts.EpisodeIdentityAssessment(
+                run_id=new_run_id(),
+                turn_id=turn_id(1),
+                reasoning="x",
+                diagnosis="manic episode",  # extra, never allowed
+            )
+
+    def test_the_episode_contracts_are_frozen(self):
+        declaration = contracts.EpisodeDeclaration(id="ep_1")
+        with self.assertRaises(ValidationError):
+            declaration.id = "ep_2"  # type: ignore[misc]
+        verdict = contracts.EpisodeIdentityAssessment(reasoning="x")
+        with self.assertRaises(ValidationError):
+            verdict.same_episode_id = "ep_1"  # type: ignore[misc]
+
+
 class TestSpeakerAndValidator(unittest.TestCase):
     """ApprovedContentPackage / SpeakerOutput / ValidationDecision."""
 
@@ -637,7 +742,5 @@ class TestInputAndAbortContracts(unittest.TestCase):
         self.assertEqual(event3.cause.value, "safety_early_stop")
 
 
-if __name__ == "__main__":
-    unittest.main()
 if __name__ == "__main__":
     unittest.main()

@@ -10,7 +10,11 @@ once per (group, episode context): skip proposals, the OUT-OF-SCOPE
 exit aborting the run, OFQ-6), the EPISODE re-entry (OFQ-1: the auto
 policy deciding pending dynamic episode jumps inline; the LLM-driven
 mode returning PENDING_EPISODE and applying the Diagnostiker's
-EpisodeDecision via apply_episode_decision; the re-entry re-asking
+EpisodeDecision via apply_episode_decision; the LLM identity
+ judgment (judge_pending_episode: the NAVIGATION-mode verdict re-
+ enters for a new episode, merges + ignores for a same real
+ episode, a technical failure keeps the PENDING state open); the
+ re-entry re-asking
 the locked target for the episode with the mood bootstrap; the
 same-episode ignore; the max_past_episodes bound), the SCID A52
 ESCALATION force-coding (OFQ-7) and the {text token} rendering
@@ -26,12 +30,17 @@ import unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "backend"))
 
 from contracts import (
+    AgentName,
+    AgentOutputEvent,
     CriterionStatus,
+    EpisodeIdentityAssessment,
+    ModelFailureEvent,
     QuestionState,
     RunStatus,
     ValueReading,
     new_run_id,
 )
+from interview_agents import StubDiagnostiker
 from interview_definition import (
     CriterionDefinition,
     CriterionScope,
@@ -841,6 +850,264 @@ class TestEpisodeDecisionsLLMMode(unittest.TestCase):
             sup.apply_episode_decision(
                 "sq_1.1.2", EpisodeDecision("ep_9", "new_episode")
             )
+
+
+class IdentityJudgingDiagnostiker(StubDiagnostiker):
+    """
+    The identity-judgment test double: it inherits the stub's assess
+    (the deterministic answer evaluation) and replays the scripted
+    identity verdicts (one per judge_episode_identity call — a
+    (same_episode_id, reasoning) tuple, or an Exception that is
+    raised instead). The calls are recorded for the assertions.
+    """
+
+    def __init__(self, verdicts: tuple[object, ...] = ()) -> None:
+        self._verdicts: list[object] = list(verdicts)
+        self.calls: list[tuple[str, str, object, object]] = []
+
+    def judge_episode_identity(
+        self, run_id, turn_id, new_episode, existing_episodes
+    ):
+        self.calls.append(
+            (run_id, turn_id, new_episode, existing_episodes)
+        )
+        if not self._verdicts:
+            raise AssertionError(
+                "IdentityJudgingDiagnostiker: no scripted verdict left"
+            )
+        verdict = self._verdicts.pop(0)
+        if isinstance(verdict, Exception):
+            raise verdict
+        return EpisodeIdentityAssessment(
+            run_id=run_id,
+            turn_id=turn_id,
+            same_episode_id=verdict[0],
+            reasoning=verdict[1],
+        )
+
+
+class TestEpisodeDecisionsJudgeLLM(unittest.TestCase):
+    """
+    The LLM-driven episode decision via the Diagnostiker's NAVIGATION
+    prompt mode (judge_pending_episode, auto_episode_decisions=False):
+    the identity verdict of the newly declared episode is applied
+    through the run's episode-registry operations — a "new" verdict
+    re-enters the target FOR the episode, a "same" verdict merges the
+    declarations (the earlier one canonical) and ignores the jump +
+    logs it — and a technical failure keeps the PENDING state open
+    (fail-closed: no silent decision, the manual path stays available).
+    """
+
+    def _pending(self, sup: InterviewSupervisor) -> SupervisorOutcome:
+        ask_and_answer(sup, "sq_1.1.1", v_mood=False)
+        return ask_and_answer(sup, "sq_1.1.2")
+
+    def test_new_episode_verdict_reenters_and_delivers(self):
+        agent = IdentityJudgingDiagnostiker(
+            [(None, "different periods: may 2026 vs march 2026")]
+        )
+        sup = InterviewSupervisor(
+            make_episode_definition(),
+            new_run_id(),
+            auto_episode_decisions=False,
+            diagnostiker=agent,
+        )
+        out = self._pending(sup)
+        self.assertEqual(out.kind, SupervisorOutcome.PENDING_EPISODE)
+        sup.run.declare_episode("march period", "clinician")
+        sup.run.record_episode_alias("ep_1", "march 2026", "the patient")
+        sup.run.declare_episode("another period", "clinician")
+        sup.run.record_episode_alias("ep_2", "may 2026", "the patient")
+        out = sup.judge_pending_episode(
+            "ep_2", trigger_answer="there was another time, in may"
+        )
+        # the verdict (null) = a NEW episode: the battery is re-entered
+        # FOR ep_2 and the re-asked question is DELIVERED through the
+        # full Sprecher -> Validator -> Output chain:
+        self.assertFalse(out.pending_episode)
+        self.assertEqual(out.question_id, "sq_1.1.1")
+        self.assertEqual(out.delivered.text, "Mood low?")
+        self.assertEqual(sup.active_episode, "ep_2")
+        self.assertIsNone(sup.pending_source)
+        self.assertEqual(
+            sup.run.question_episodes["sq_1.1.1"], ["now", "ep_2"]
+        )
+        # the agent got the NAVIGATION-mode context: the new
+        # declaration (label, framings, trigger question + verbatim
+        # trigger answer) and the already declared past episodes:
+        new_decl, existing = agent.calls[0][2], agent.calls[0][3]
+        self.assertEqual(new_decl.id, "ep_2")
+        self.assertEqual(new_decl.label, "another period")
+        self.assertEqual(new_decl.aliases, ("may 2026",))
+        self.assertEqual(new_decl.trigger_question, "Sleep bad?")
+        self.assertEqual(
+            new_decl.trigger_answer, "there was another time, in may"
+        )
+        self.assertEqual(
+            [(e.id, e.aliases) for e in existing],
+            [("ep_1", ("march 2026",))],
+        )
+        # the documented verdict is in the audit stream (the agent
+        # output event, the pipeline-stamped run/turn identity):
+        outputs = [
+            event
+            for event in sup.events
+            if isinstance(event, AgentOutputEvent)
+            and event.agent == AgentName.DIAGNOSTIKER
+        ]
+        self.assertEqual(len(outputs), 1)
+        self.assertEqual(outputs[0].parsed["same_episode_id"], None)
+        self.assertIn("may 2026", outputs[0].parsed["reasoning"])
+        self.assertEqual(outputs[0].turn_id, out.turn_id)
+
+    def test_same_episode_verdict_merges_and_ignores(self):
+        agent = IdentityJudgingDiagnostiker(
+            [("ep_1", "same period: march 2026 = the month before uni")]
+        )
+        sup = InterviewSupervisor(
+            make_episode_definition(),
+            new_run_id(),
+            auto_episode_decisions=False,
+            diagnostiker=agent,
+        )
+        self._pending(sup)
+        sup.run.declare_episode("march period", "clinician")
+        sup.run.record_episode_alias("ep_1", "march 2026", "the patient")
+        sup.run.declare_episode("spring period", "clinician")
+        sup.run.record_episode_alias(
+            "ep_2", "the month before uni", "the patient"
+        )
+        out = sup.judge_pending_episode("ep_2")
+        # the verdict (ep_1) = the SAME real episode: the declarations
+        # are MERGED (the earlier one canonical), the jump is ignored +
+        # logged, and the postorder continues (sq_1.2.1, delivered):
+        self.assertEqual(out.question_id, "sq_1.2.1")
+        self.assertEqual(sup.run.episodes["ep_2"].merged_into, "ep_1")
+        self.assertEqual(sup.active_episode, "now")
+        self.assertIsNone(sup.pending_source)
+        # the LLM's reasoning is the merge cause (the audit trail of
+        # the judgment):
+        causes = [entry.cause for entry in sup.run.transitions]
+        self.assertTrue(
+            any(
+                "same real episode" in cause
+                and "the month before uni" in cause
+                for cause in causes
+            )
+        )
+
+    def test_failure_keeps_pending_open_and_logs(self):
+        agent = IdentityJudgingDiagnostiker(
+            [RuntimeError("ollama down")]
+        )
+        sup = InterviewSupervisor(
+            make_episode_definition(),
+            new_run_id(),
+            auto_episode_decisions=False,
+            diagnostiker=agent,
+        )
+        self._pending(sup)
+        sup.run.declare_episode("march period", "clinician")
+        sup.run.record_episode_alias("ep_1", "march 2026", "the patient")
+        sup.run.declare_episode("another period", "clinician")
+        with self.assertRaises(NavigatorError) as ctx:
+            sup.judge_pending_episode("ep_2")
+        self.assertIn("identity judgment failed", str(ctx.exception))
+        # the PENDING state stayed open: the manual path still works:
+        self.assertEqual(sup.pending_source, "sq_1.1.2")
+        out = sup.complete_pending_episode(
+            EpisodeDecision("ep_1", "same_episode")
+        )
+        self.assertEqual(out.question_id, "sq_1.2.1")
+        # the technical failure is logged (the model_failure event):
+        failures = [
+            event
+            for event in sup.events
+            if isinstance(event, ModelFailureEvent)
+        ]
+        self.assertEqual(len(failures), 1)
+        self.assertEqual(failures[0].agent, AgentName.DIAGNOSTIKER)
+        self.assertIn(
+            "episode identity judgment failed", failures[0].detail
+        )
+        self.assertIn("ollama down", failures[0].detail)
+
+    def test_judge_without_pending_fails_loudly(self):
+        sup = InterviewSupervisor(
+            make_episode_definition(),
+            new_run_id(),
+            auto_episode_decisions=False,
+        )
+        with self.assertRaises(NavigatorError):
+            sup.judge_pending_episode("ep_1")
+
+    def test_unknown_episode_fails_loudly_before_the_call(self):
+        agent = IdentityJudgingDiagnostiker([(None, "should not run")])
+        sup = InterviewSupervisor(
+            make_episode_definition(),
+            new_run_id(),
+            auto_episode_decisions=False,
+            diagnostiker=agent,
+        )
+        self._pending(sup)
+        with self.assertRaises(NavigatorError):
+            sup.judge_pending_episode("ep_9")
+        # the context fails BEFORE the agent call; nothing changed:
+        self.assertEqual(agent.calls, [])
+        self.assertEqual(sup.pending_source, "sq_1.1.2")
+        self.assertEqual(sup.active_episode, "now")
+
+    def test_short_circuit_without_other_episodes(self):
+        agent = IdentityJudgingDiagnostiker(
+            [("ep_1", "should never run")]
+        )
+        sup = InterviewSupervisor(
+            make_episode_definition(),
+            new_run_id(),
+            auto_episode_decisions=False,
+            diagnostiker=agent,
+        )
+        self._pending(sup)
+        sup.run.declare_episode("another period", "clinician")
+        sup.run.record_episode_alias("ep_1", "march 2026", "the patient")
+        out = sup.judge_pending_episode("ep_1")
+        # only ONE past episode exists: there is nothing to compare
+        # the declaration with, the verdict (new episode) is forced
+        # deterministically — no LLM call:
+        self.assertEqual(agent.calls, [])
+        self.assertEqual(out.question_id, "sq_1.1.1")
+        self.assertEqual(sup.active_episode, "ep_1")
+        self.assertIsNone(sup.pending_source)
+
+    def test_context_excludes_now_and_merged_declarations(self):
+        agent = IdentityJudgingDiagnostiker([(None, "a third period")])
+        sup = InterviewSupervisor(
+            make_episode_definition(),
+            new_run_id(),
+            auto_episode_decisions=False,
+            diagnostiker=agent,
+        )
+        self._pending(sup)
+        sup.run.declare_episode("march period", "clinician")
+        sup.run.record_episode_alias("ep_1", "march 2026", "the patient")
+        sup.run.declare_episode("spring period", "clinician")
+        sup.run.record_episode_alias(
+            "ep_2", "the month before uni", "the patient"
+        )
+        sup.run.merge_episodes("ep_2", "ep_1", "clinician: identical")
+        sup.run.declare_episode("another period", "clinician")
+        sup.run.record_episode_alias("ep_3", "may 2026", "the patient")
+        out = sup.judge_pending_episode("ep_3")
+        self.assertEqual(out.question_id, "sq_1.1.1")
+        # the agent sees the CANONICAL past episodes only: 'now' is not
+        # an episode declaration, and the merged-away ep_2 is judged
+        # through its winner ep_1 (the merged aliases live on it):
+        new_decl, existing = agent.calls[0][2], agent.calls[0][3]
+        self.assertEqual(new_decl.id, "ep_3")
+        self.assertEqual(
+            [(episode.id, episode.aliases) for episode in existing],
+            [("ep_1", ("march 2026", "the month before uni"))],
+        )
 
 
 class TestEscalationCoding(unittest.TestCase):
