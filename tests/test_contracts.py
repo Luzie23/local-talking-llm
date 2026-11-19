@@ -441,6 +441,36 @@ class TestSpeakerAndValidator(unittest.TestCase):
         with self.assertRaises(ValidationError):
             ApprovedContentPackage(**self._identity(), content=[])
 
+    def test_package_preceding_input_defaults_to_none(self):
+        # (WInf-inspired, the plan's step 3.3 target spec) the
+        # participant's preceding input the content responds to is
+        # OPTIONAL: the opening question / the resume retransmission /
+        # the episode re-entry carry none.
+        package = ApprovedContentPackage(
+            **self._identity(),
+            content=[
+                ContentPiece(
+                    kind=ContentKind.QUESTION,
+                    text="Wie war Ihr Schlaf in den letzten zwei Wochen?",
+                )
+            ],
+        )
+        self.assertIsNone(package.preceding_input)
+        reask = ApprovedContentPackage(
+            **self._identity(),
+            content=[
+                ContentPiece(
+                    kind=ContentKind.FOLLOWUP,
+                    text="Nochmal: Wie war Ihr Schlaf?",
+                )
+            ],
+            preceding_input="Ehrlich gesagt, ich habe schlecht geschlafen.",
+        )
+        self.assertEqual(
+            reask.preceding_input,
+            "Ehrlich gesagt, ich habe schlecht geschlafen.",
+        )
+
     def test_speaker_output_defaults_to_reformulated(self):
         out = SpeakerOutput(
             **self._identity(),
@@ -512,6 +542,21 @@ class TestStudyCondition(unittest.TestCase):
         self.assertTrue(condition.speaker_enabled)
         self.assertEqual(condition.interview_language, "de")
         self.assertIsNone(condition.behavior_profile)
+
+    def test_preceding_input_context_on_by_default(self):
+        # (WInf-inspired, the plan's step 3.3 target spec) the
+        # researcher's D2 on/off switch for the speaker's
+        # acknowledgement context defaults to ON (the Supervisor
+        # carries the participant's preceding input to the speaker):
+        condition = StudyCondition(
+            transparency=TransparencyMode.FULL_DISCLOSURE
+        )
+        self.assertTrue(condition.preceding_input_context)
+        disabled = StudyCondition(
+            transparency=TransparencyMode.FULL_DISCLOSURE,
+            preceding_input_context=False,
+        )
+        self.assertFalse(disabled.preceding_input_context)
 
     def test_transparency_has_no_default(self):
         # FULL_DISCLOSURE vs. BASIC_DISCLOSURE is an explicit study decision.

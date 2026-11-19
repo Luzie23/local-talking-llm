@@ -32,11 +32,16 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "backend"))
 from contracts import (
     AgentName,
     AgentOutputEvent,
+    ApprovedContentPackage,
     CriterionStatus,
     EpisodeIdentityAssessment,
     ModelFailureEvent,
     QuestionState,
     RunStatus,
+    SpeakerMode,
+    SpeakerOutput,
+    StudyCondition,
+    TransparencyMode,
     ValueReading,
     new_run_id,
 )
@@ -1241,6 +1246,94 @@ class TestRunAccessors(unittest.TestCase):
         self.assertEqual(sup.value("v_mood", "now").value, True)
         # no past episode has readings yet:
         self.assertEqual(set(sup.readings_by_context()), {"now"})
+
+
+class RecordingSprecher:
+    """
+    The Sprecher test double: it records EVERY package it receives
+    (the D2 preceding-input gate) and returns the content unchanged
+    (mode=VERBATIM, like the deterministic stub).
+    """
+
+    def __init__(self) -> None:
+        self.packages: list[ApprovedContentPackage] = []
+
+    def speak(
+        self,
+        package: ApprovedContentPackage,
+        revision_instructions: str | None = None,
+    ) -> SpeakerOutput:
+        self.packages.append(package)
+        return SpeakerOutput(
+            run_id=package.run_id,
+            turn_id=package.turn_id,
+            mode=SpeakerMode.VERBATIM,
+            content=list(package.content),
+        )
+
+
+class TestPrecedingInputContext(unittest.TestCase):
+    """
+    The D2 config gate (StudyCondition.preceding_input_context,
+    default True): the researcher decides whether the participant's
+    preceding input reaches the speaker at all as the (non-generic)
+    acknowledgement context — applied at the Supervisor's single
+    package-construction choke point.
+    """
+
+    def _speaker_packages(
+        self, study_condition: StudyCondition | None
+    ) -> RecordingSprecher:
+        speaker = RecordingSprecher()
+        sup = InterviewSupervisor(
+            make_basic_definition(),
+            new_run_id(),
+            study_condition=study_condition,
+            speaker=speaker,
+        )
+        sup.start()
+        # the participant answers the first question (the
+        # deterministic stub records the answer and PROCEEDs) — the
+        # next question follows the participant's ACTUAL input:
+        out = sup.receive_input("Ja, meine Stimmung ist gesenkt.")
+        assert out.run_status is RunStatus.ACTIVE, out
+        return speaker
+
+    def test_the_context_reaches_the_speaker_by_default(self):
+        # NO study condition at all -> the built-in default (ON):
+        # the opening question carries none, the next question (after
+        # the participant's ACTUAL answer) carries it:
+        speaker = self._speaker_packages(None)
+        self.assertEqual(len(speaker.packages), 2)
+        self.assertIsNone(speaker.packages[0].preceding_input)
+        self.assertEqual(
+            speaker.packages[1].preceding_input,
+            "Ja, meine Stimmung ist gesenkt.",
+        )
+        # the explicit flag ON behaves the same:
+        speaker = self._speaker_packages(
+            StudyCondition(
+                transparency=TransparencyMode.FULL_DISCLOSURE
+            )
+        )
+        self.assertEqual(
+            speaker.packages[1].preceding_input,
+            "Ja, meine Stimmung ist gesenkt.",
+        )
+
+    def test_disabled_context_carries_none(self):
+        # the researcher opts the acknowledgement context OUT: the
+        # speaker never sees a preceding input (and therefore never
+        # acknowledges):
+        speaker = self._speaker_packages(
+            StudyCondition(
+                transparency=TransparencyMode.FULL_DISCLOSURE,
+                preceding_input_context=False,
+            )
+        )
+        self.assertEqual(len(speaker.packages), 2)
+        for package in speaker.packages:
+            self.assertIsNone(package.preceding_input)
 
 
 if __name__ == "__main__":
