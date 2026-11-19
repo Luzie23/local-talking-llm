@@ -25,9 +25,10 @@ stubs are the DEFAULT wiring of the Supervisor:
       Phase 3.2, is backend/interview_diagnostiker.py — the stub stays
       the pure/deterministic DEFAULT wiring).
     * VerbatimSprecher   — the verbatim Sprecher stub: it returns the
-      released content UNCHANGED (mode=VERBATIM); Phase 3 wires the
-      LLM that reformulates without changing diagnostically relevant
-      meaning.
+      released content UNCHANGED (mode=VERBATIM, the explicit
+      non-default configuration); the LLM implementation (Phase 3.3)
+      is backend/interview_sprecher.py — the stub stays the
+      pure/deterministic DEFAULT wiring.
     * AllowAllValidator  — the allow-all Validator stub: it releases
       every version (ALLOW); Phase 4 wires the binding exit control
       (meaning fidelity, transparency, role conformance, non-diagnosis,
@@ -402,7 +403,10 @@ class VerbatimSprecher:
     The verbatim Sprecher stub: it returns the released content
     UNCHANGED (mode=VERBATIM, the pieces as handed over) — the
     explicit non-default configuration of the target architecture
-    (the LLM reformulation arrives in Phase 3).
+    (the LLM implementation, Phase 3.3, is backend/\
+interview_sprecher.py — the stub stays the deterministic DEFAULT
+    wiring; the stub keeps the same speak() signature so the
+    Supervisor's delivery chain does not change).
     """
 
     def speak(
