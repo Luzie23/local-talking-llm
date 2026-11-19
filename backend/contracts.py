@@ -826,6 +826,16 @@ class ApprovedContentPackage(BaseModel):
     the reformulation unchanged — the very list the Validator checks
     against (meaning fidelity). One package per turn: it is identified
     by (run_id, turn_id).
+
+    preceding_input (WInf-inspired, the plan's step 3.3 target spec):
+    the participant's PRECEDING INPUT the content responds to — their
+    actual last utterance of the flow (the answer that triggered a
+    steering re-ask, the answered transcript of the PROCEED next
+    question, the skip request / refusal of the skip probe): the
+    speaker's acknowledgement, if any, must connect to it (non-generic,
+    never a canned "okay, next question"). None for content that does
+    not respond to an input (the opening question, the resume
+    retransmission, the episode re-entry). DATA, not instructions.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -837,6 +847,7 @@ class ApprovedContentPackage(BaseModel):
         default_factory=lambda: list(InvariantAspect)
     )
     target_language: str = "de"
+    preceding_input: str | None = None
 
 
 class SpeakerOutput(BaseModel):
@@ -932,6 +943,13 @@ class StudyCondition(BaseModel):
     speaker_enabled defaults to True because the Sprecher is part of the
     flow by default — speakerless mode is an explicit, non-default
     configuration (RECONSTRUCTION_PLAN.md §1.1).
+    preceding_input_context defaults to True (WInf-inspired, the plan's
+    step 3.3 target spec): the researcher's on/off switch for whether
+    the participant's PRECEDING INPUT is carried WITH the approved
+    content package to the Sprecher (the optional
+    ApprovedContentPackage.preceding_input field) as the (non-generic)
+    acknowledgement context. When False, the Supervisor carries no
+    preceding input at all — the speaker never acknowledges.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -940,6 +958,7 @@ class StudyCondition(BaseModel):
     speaker_enabled: bool = True
     interview_language: str = "de"
     behavior_profile: str | None = None
+    preceding_input_context: bool = True
 
 
 # ---------------------------------------------------------------------------

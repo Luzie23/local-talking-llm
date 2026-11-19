@@ -1177,6 +1177,10 @@ class InterviewSupervisor:
                 trigger="the participant explicitly asked to skip the question",
                 signals=signals,
                 abort_available=abort_available,
+                # (WInf-inspired, the plan's step 3.3 target spec) the
+                # speaker's acknowledgement must connect to the
+                # participant's ACTUAL skip request / refusal:
+                preceding_input=content,
             )
         if intent is InputIntent.REFUSAL:
             return self._handle_skip_request(
@@ -1186,6 +1190,7 @@ class InterviewSupervisor:
                 trigger="the participant refused to answer (intent: refusal)",
                 signals=signals,
                 abort_available=abort_available,
+                preceding_input=content,
             )
         # 3. the Diagnostiker (the answer evaluation, as far as the
         #    steering decision requires). A TECHNICAL failure of the
@@ -1297,7 +1302,14 @@ class InterviewSupervisor:
                     "question: " + str(out.kind)
                 )
             result = self._deliver_reserved_question(
-                turn, out.next_question, ContentKind.FOLLOWUP
+                turn,
+                out.next_question,
+                ContentKind.FOLLOWUP,
+                # (WInf-inspired, the plan's step 3.3 target spec) the
+                # re-ask responds to the participant's ACTUAL answer:
+                # the speaker's acknowledgement, if any, must connect
+                # to it (non-generic).
+                preceding_input=content,
             )
             return replace(
                 result,
@@ -1366,6 +1378,10 @@ class InterviewSupervisor:
         return self._advance_after_answer(
             turn, out, signals, abort_available,
             preferred=preferred, fallback_note=fallback_note,
+            # (WInf-inspired, the plan's step 3.3 target spec) the next
+            # question follows the participant's ACTUAL answer: the
+            # speaker's acknowledgement, if any, must connect to it.
+            preceding_input=content,
         )
 
     def _diagnostiker_context(
@@ -1431,6 +1447,7 @@ class InterviewSupervisor:
         trigger: str,
         signals: tuple[InterventionSignal, ...],
         abort_available: bool,
+        preceding_input: str | None = None,
     ) -> TurnOutcome:
         """
         (WInf-inspired) the SKIP-REQUEST reaction — the explicit skip
@@ -1449,6 +1466,12 @@ class InterviewSupervisor:
           * only once the probe threshold is reached the question is
             SKIPPED (DELIVERED -> SKIPPED, the skip_reason + the
             trigger audited) and the interview advances.
+
+        `preceding_input` (WInf-inspired, the plan's step 3.3 target
+        spec): the participant's ACTUAL skip request / refusal text —
+        the speaker's acknowledgement, if any, must connect to it
+        (non-generic), for both the probe re-ask and the post-skip
+        next question.
         """
         decision = skip_request_decision(
             self._reask_counts.get(question_id, {}),
@@ -1463,6 +1486,7 @@ class InterviewSupervisor:
                 reason=f"{trigger} — {decision.reason}",
                 signals=signals,
                 abort_available=abort_available,
+                preceding_input=preceding_input,
             )
         kind = ReaskKind.SKIP_PROBE
         counts = self._reask_counts.setdefault(question_id, {})
@@ -1491,6 +1515,11 @@ class InterviewSupervisor:
             out.next_question,
             ContentKind.FOLLOWUP,
             supplementary=self._steering.skip_probe_text,
+            # (WInf-inspired, the plan's step 3.3 target spec) the
+            # probe re-ask responds to the participant's ACTUAL skip
+            # request / refusal: the speaker's acknowledgement, if
+            # any, must connect to it (non-generic).
+            preceding_input=preceding_input,
         )
         return replace(
             result, signals=tuple(signals), abort_available=abort_available
@@ -1504,6 +1533,7 @@ class InterviewSupervisor:
         reason: str,
         signals: tuple[InterventionSignal, ...],
         abort_available: bool,
+        preceding_input: str | None = None,
     ) -> TurnOutcome:
         """
         (WInf-inspired) the DETERMINISTIC skip reaction: the CURRENT
@@ -1518,6 +1548,11 @@ class InterviewSupervisor:
         of course remains in the audit log via the input events). The
         audit cause carries the WInf skip reason (explicit / refused /
         unresolved).
+
+        `preceding_input` (WInf-inspired, the plan's step 3.3 target
+        spec): the participant's ACTUAL skip request / refusal text —
+        the post-skip next question follows it, the speaker's
+        acknowledgement, if any, must connect to it (non-generic).
         """
         self._run.skip_question(
             question_id,
@@ -1549,7 +1584,11 @@ class InterviewSupervisor:
         else:
             out = self.require_and_reserve_next()
         return self._advance_after_answer(
-            turn_id, out, signals, abort_available
+            turn_id, out, signals, abort_available,
+            # (WInf-inspired, the plan's step 3.3 target spec) the
+            # post-skip next question follows the participant's
+            # ACTUAL skip request / refusal.
+            preceding_input=preceding_input,
         )
 
     def _handle_model_failure(
@@ -1732,6 +1771,7 @@ class InterviewSupervisor:
         abort_available: bool,
         preferred: str | None = None,
         fallback_note: str | None = None,
+        preceding_input: str | None = None,
     ) -> TurnOutcome:
         """
         Finish one answer turn after the answer (or the skip) was
@@ -1741,6 +1781,12 @@ class InterviewSupervisor:
         choice (Phase 3.2, `preferred`) or, when the choice was absent
         or no longer admissible, the DETERMINISTIC head (`fallback_note`
         carries the audit note into the reservation cause).
+
+        `preceding_input` (WInf-inspired, the plan's step 3.3 target
+        spec): the participant's ACTUAL preceding input of the flow
+        (the answered transcript, or the skip request / refusal) — the
+        next question follows it, so the LLM speaker's acknowledgement,
+        if any, must connect to it (non-generic).
         """
         if out.kind is SupervisorOutcome.OUT_OF_SCOPE:
             return self._finish_out_of_scope_turn(
@@ -1787,7 +1833,14 @@ class InterviewSupervisor:
                 + str(out.kind)
             )
         result = self._deliver_reserved_question(
-            turn_id, out.next_question, ContentKind.QUESTION
+            turn_id,
+            out.next_question,
+            ContentKind.QUESTION,
+            # (WInf-inspired, the plan's step 3.3 target spec) the
+            # next question follows the participant's ACTUAL input
+            # (the answer, or the skip request / refusal): the
+            # speaker's acknowledgement, if any, must connect to it.
+            preceding_input=preceding_input,
         )
         return replace(
             result,
@@ -1913,6 +1966,14 @@ class InterviewSupervisor:
                 "unexpected supervisor outcome after the episode "
                 "decision: " + str(out.kind)
             )
+        # (WInf-inspired, the plan's step 3.3 target spec) the episode
+        # re-entry carries NO preceding input: the re-ask is a
+        # re-entry into the locked target group for the episode, not a
+        # response to the participant's last utterance — the
+        # participant's trigger answer was already consumed by the
+        # episode identity judgment, and the episode framing hook
+        # (the Navigator's reframe_context) is not yet consumed by the
+        # delivery (out of scope for step 3.3).
         return self._deliver_reserved_question(
             turn, out.next_question, ContentKind.QUESTION
         )
@@ -2278,6 +2339,25 @@ class InterviewSupervisor:
             return self._study_condition.interview_language
         return "de"
 
+    def _preceding_input(self, value: str | None) -> str | None:
+        """
+        The researcher's D2 config gate (WInf-inspired, the plan's step
+        3.3 target spec): whether the participant's preceding input
+        reaches the speaker as the (non-generic) acknowledgement
+        context AT ALL. The study condition's
+        `preceding_input_context` (default True — the target spec; a
+        missing study condition keeps the default) decides; when
+        disabled, the package carries no preceding input and the
+        speaker never acknowledges (the built-in prompt already handles
+        that case: "no preceding input -> no acknowledgement").
+        """
+        if value is None:
+            return None
+        condition = self._study_condition
+        if condition is not None and not condition.preceding_input_context:
+            return None
+        return value
+
     def _new_turn(self) -> str:
         self._turn_sequence += 1
         self._current_turn_id = make_turn_id(self._turn_sequence)
@@ -2322,6 +2402,7 @@ class InterviewSupervisor:
         kind: ContentKind,
         advance_state: bool = True,
         supplementary: str | None = None,
+        preceding_input: str | None = None,
     ) -> TurnOutcome:
         """
         Release the reserved question through Sprecher -> Validator
@@ -2341,6 +2422,19 @@ class InterviewSupervisor:
         after a pause) — it is re-delivered as a pure output-layer
         event with NO question-state transition (the question stays
         DELIVERED; DELIVERED -> DELIVERED is not a legal move).
+
+        `preceding_input` (WInf-inspired, the plan's step 3.3 target
+        spec): the participant's PRECEDING INPUT the content responds
+        to (their actual last utterance of the flow — the answer that
+        triggered a steering re-ask, the answered transcript, the
+        skip request / refusal of the skip probe): the LLM speaker's
+        acknowledgement, if any, must connect to it (non-generic).
+        None for the opening question, the resume retransmission and
+        the episode re-entry (no new participant input). The D2 config
+        gate (`StudyCondition.preceding_input_context`, default True —
+        the researcher's on/off switch, applied below via
+        _preceding_input()) may strip it even where the flow would
+        carry it.
         """
         text = self._navigator.rendered_text(question_id, self._run)
         if supplementary:
@@ -2357,6 +2451,10 @@ class InterviewSupervisor:
             ],
             invariants=list(InvariantAspect),
             target_language=self._target_language(),
+            # the D2 config gate (StudyCondition.preceding_input_context):
+            # the single choke point where the participant's preceding
+            # input would reach the speaker.
+            preceding_input=self._preceding_input(preceding_input),
         )
         speaker_output = self._sprecher.speak(package)
         self._emit_agent_output(turn_id, AgentName.SPRECHER, speaker_output)
