@@ -25,10 +25,11 @@ this file.
   wording, for standardized instruments) and `flexible_conversational`
   (warmer tone, smoothly rewords the transition to the next question).
   Which profile a guide uses is set by that guide's `behavior_profile`
-  field. See `prompts/README.md`. There is one more file in there,
-  `diagnostiker_instruction.txt`: your OPTIONAL additive instructions
-  for the LLM Diagnostiker of the new pipeline (a different mechanism
-  from the profiles above — see `llm_settings.yaml`). `#` lines are
+  field. See `prompts/README.md`. There are two more files in there,
+  `diagnostiker_instruction.txt` and `sprecher_instruction.txt`: your
+  OPTIONAL additive instructions for the LLM Diagnostiker and the LLM
+  Sprecher of the new pipeline (a different mechanism from the profiles
+   above — see `llm_settings.yaml`). `#` lines are
   comments and are stripped; a missing or comment-only file leaves the
   built-in behavior unchanged.
 

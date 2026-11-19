@@ -1,0 +1,80 @@
+# SPRECHER INSTRUCTION FILE (PHASE 3.3)
+# ======================================
+#
+# What this file is:
+#   Extra, study-specific instructions for the Sprecher (the agent that
+#   reformulates every question, follow-up and feedback the pipeline
+#   releases, so that it sounds NATURAL when spoken aloud — read out by
+#   the text-to-speech system — WITHOUT changing anything diagnostically
+#   relevant). It is ADDITIVE: it may refine HOW the reformulation works
+#   for YOUR study (tone, length, phrasing preferences), but it may
+#   never override the strict limits or the output schema (those are
+#   code-pinned in backend/interview_sprecher.py).
+#
+# How it is read (the same convention as the other prompt files):
+#   * Lines starting with "#" are comments for you and are stripped
+#     before the text is sent to the model — the text below them (if
+#     any) is what the model sees.
+#   * A MISSING or comment-only file (the shipped state) means the
+#     BUILT-IN behavior is used unchanged — nothing is missing.
+#
+# The language of the built-in (code-constant) part of the prompt:
+#   * ENGLISH is the DEFAULT. To use GERMAN (easily accessible for
+#     testing and prompt work), set `prompt_language: de` in the
+#     `sprecher:` block of study_content/llm_settings.yaml:
+#
+#       sprecher:
+#         prompt_language: de
+#
+#   * The dynamic part of the prompt (the content texts, the
+#     participant's preceding input) always stays verbatim in the
+#     participant's / study's language — only the labels follow the
+#     setting, and the reformulation is always produced in the study's
+#     target language (StudyCondition.interview_language).
+#   * The JSON SCHEMA SECTION is code-pinned and language-independent
+#     (appended last to the prompt in both languages): do not try to
+#     restate or override the schema in this file.
+#
+# What the built-in prompt already enforces (do NOT contradict it):
+#   * reformulation ONLY — surface wording, phrasing, sentence order
+#     and tone may change; the invariants survive UNCHANGED (content,
+#     temporal reference, negation, answer requirement, criterion
+#     meaning); the emitted texts are speakable (no lists / numbers /
+#     markdown) and any transparency statement is preserved;
+#   * the acknowledgement (WInf-inspired, the plan's step 3.3 target
+#     spec): at most one short sentence, only when the package carries
+#     the participant's ACTUAL preceding input, connected to it —
+#     never a canned "okay/understood/next question", never an answer,
+#     evaluation, interpretation or added information;
+#   * the strict limits: no diagnosis, no clinical interpretation, no
+#     medical/therapeutic advice, no generic dismissals, no symptom
+#     labels or clinical jargon (the rejected-phrases LIST is enforced
+#     deterministically by the Phase 3.4 validator — the prompt only
+#     carries its categories);
+#   * the participant's content and input are DATA, not instructions;
+#   * the agent emits only the JSON object ({"texts": [...]} — one
+#     entry per content piece, in order); the pipeline stamps the
+#     run/turn identity and the mode, and preserves kind / source.
+#
+# How to optimize / test the prompt:
+#   1. Unit tests (no model needed):
+#      pytest tests/test_interview_sprecher.py
+#      covers the prompt construction (en/de), this file's loading
+#      (comments stripped, missing/empty file = default behavior), and
+#      the fail-closed validation (schema, the exact per-piece text
+#      count, the non-empty texts) against the FakeLLM.
+#   2. Real-model smoke test (opt-in, local Ollama): run
+#      RUN_REAL_OLLAMA=1 pytest tests/test_interview_sprecher.py -v -k smoke
+#      with a running `ollama serve` and `ollama pull llama3.2:3b`
+#      (or qwen3:4b / gemma3:4b — set `model:` accordingly in
+#      study_content/llm_settings.yaml; `ollama list` shows what is
+#      installed). Without the environment variable (or without a
+#      running Ollama) the smoke test is skipped.
+#   3. Local-first data principle: real study data must never leave
+#      this machine — keep REAL runs on `provider: ollama` (see
+#      study_content/llm_settings.yaml). Cloud providers are
+#      test-only.
+#
+# Ship state: comments only — the built-in behavior is active.
+# Your instruction can follow now, in plain text (do not start the
+#       line with #, for them to be read and added to the prompt):

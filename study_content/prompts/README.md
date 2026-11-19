@@ -31,3 +31,20 @@ file is comments only). Your file may ADD study-specific instructions —
 the built-in instructions (bilingual, `prompt_language` selects en/de)
 and the pinned JSON output schema section (appended last, identical in
 both languages) are code constants and always apply.
+
+## The LLM Sprecher instruction file
+
+`sprecher_instruction.txt` is NOT a profile: it is the optional
+additive instruction file of the new pipeline's LLM Sprecher (the
+agent that reformulates every released question, follow-up and
+feedback for natural spoken delivery without changing diagnostically
+relevant meaning — RECONSTRUCTION_PLAN.md Phase 3.3, see
+`study_content/llm_settings.yaml`). Same convention as the
+Diagnostiker's file: lines starting with "#" are comments and are
+stripped; a missing or comment-only file leaves the built-in behavior
+unchanged (the shipped file is comments only). Your file may ADD
+study-specific instructions (tone, length, phrasing preferences) —
+the built-in instructions (bilingual, `prompt_language` selects en/de,
+including the WInf-inspired acknowledgement behavior) and the pinned
+JSON output schema section (appended last, identical in both
+languages) are code constants and always apply.
