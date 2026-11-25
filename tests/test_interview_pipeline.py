@@ -57,6 +57,7 @@ from contracts import (
     AgentName,
     AgentOutputEvent,
     AnswerClarity,
+    ApprovedContentPackage,
     DeliveryDeliveredEvent,
     DeliveryReservedEvent,
     DeliveryValidatedEvent,
@@ -286,7 +287,12 @@ class ScriptedValidator:
         self._outcomes = outcomes
         self.calls = 0
 
-    def validate(self, output, condition: StudyCondition | None = None):
+    def validate(
+        self,
+        output,
+        condition: StudyCondition | None = None,
+        package: ApprovedContentPackage | None = None,
+    ):
         self.calls += 1
         outcome = self._outcomes[min(self.calls - 1, len(self._outcomes) - 1)]
         reasons = (

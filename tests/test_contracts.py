@@ -484,7 +484,12 @@ class TestSpeakerAndValidator(unittest.TestCase):
 
     def test_allow_decision_without_reasons(self):
         decision = ValidationDecision(**self._identity(), outcome=ValidationOutcome.ALLOW)
-        self.assertEqual(len(decision.checked_aspects), 5)
+        # the full aspect list is the default — including the
+        # WInf-inspired ACKNOWLEDGEMENT aspect (added with Phase 3.4):
+        self.assertEqual(
+            decision.checked_aspects, list(ValidationAspect)
+        )
+        self.assertIn(ValidationAspect.ACKNOWLEDGEMENT, decision.checked_aspects)
         self.assertEqual(decision.reasons, [])
 
     def test_revise_requires_instructions(self):
