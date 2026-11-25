@@ -48,3 +48,25 @@ the built-in instructions (bilingual, `prompt_language` selects en/de,
 including the WInf-inspired acknowledgement behavior) and the pinned
 JSON output schema section (appended last, identical in both
 languages) are code constants and always apply.
+
+## The LLM Validator instruction file
+
+`validator_instruction.txt` is NOT a profile: it is the optional
+additive instruction file of the new pipeline's LLM Validator (the
+BINDING EXIT CONTROL on the Sprecher's version: nothing reaches the
+participant that the Validator has not released — RECONSTRUCTION_PLAN.md
+Phase 3.4, see `study_content/llm_settings.yaml`). Same convention as
+the other files: lines starting with "#" are comments and are
+stripped; a missing or comment-only file leaves the built-in behavior
+unchanged (the shipped file is comments only). Your file may ADD
+study-specific instructions for the semantic judgment (the
+meaning-fidelity invariants and the semantic safety retest — which
+drifts matter most, how to phrase the revision instructions) — the
+built-in instructions (bilingual, `prompt_language` selects en/de,
+including the fail-closed tie-break), the DETERMINISTIC pre-checks
+(role claims, assertive diagnostic wording, the transparency leak,
+the WInf-inspired acknowledgement checks — enforced by code before
+the model is ever called; the model's semantic safety retest is
+their second net for the formulations they cannot catch) and the
+pinned JSON output schema section (appended last, identical in both
+languages) are code constants and always apply.

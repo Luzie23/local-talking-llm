@@ -1,0 +1,99 @@
+# VALIDATOR INSTRUCTION FILE (PHASE 3.4)
+# ======================================
+#
+# What this file is:
+#   Extra, study-specific instructions for the Validator (the BINDING
+#   EXIT CONTROL on the Sprecher's version: nothing reaches the
+#   participant that the Validator has not released). It is ADDITIVE:
+#   it may refine HOW the semantic judgment (the meaning-fidelity
+#   invariants and the safety retest) works for YOUR study (which
+#   drifts matter most, how to phrase the revision instructions),
+#   but it may never override the strict limits, the fail-closed
+#   behavior or the output schema (those are code-pinned in
+#   backend/interview_validator.py).
+#
+# How it is read (the same convention as the other prompt files):
+#   * Lines starting with "#" are comments for you and are stripped
+#     before the text is sent to the model — the text below them (if
+#     any) is what the model sees.
+#   * A MISSING or comment-only file (the shipped state) means the
+#     BUILT-IN behavior is used unchanged — nothing is missing.
+#
+# The language of the built-in (code-constant) part of the prompt:
+#   * ENGLISH is the DEFAULT. To use GERMAN (easily accessible for
+#     testing and prompt work), set `prompt_language: de` in the
+#     `validator:` block of study_content/llm_settings.yaml:
+#
+#       validator:
+#         prompt_language: de
+#
+#   * The dynamic part of the prompt (the original approved content,
+#     the reformulated version, the participant's preceding input)
+#     always stays verbatim in the participant's / study's language —
+#     only the labels follow the setting.
+#   * The JSON SCHEMA SECTION is code-pinned and language-independent
+#     (appended last to the prompt in both languages): do not try to
+#     restate or override the schema in this file.
+#
+# What the built-in prompt already enforces (do NOT contradict it):
+#   * the SEMANTIC check: the meaning-fidelity invariants (content,
+#     temporal reference, negation, answer requirement, criterion
+#     meaning) survive UNCHANGED, AND the semantic safety retest —
+#     the second net for the formulations the word-based pre-checks
+#     cannot catch (a paraphrased professional role claim or a
+#     hedged diagnostic assertion -> "block"; a paraphrased
+#     transparency leak under BASIC_DISCLOSURE or a canned/generic
+#     acknowledgement -> "revise"); the verdict is one of
+#     "allow" / "revise" / "block" (fail-closed tie-break: doubt
+#     goes to the stricter verdict);
+#   * the DETERMINISTIC pre-checks run BEFORE the model (a hit never
+#     reaches it): the word-based role-claim / assertive-diagnosis /
+#     system-internal patterns, the (WInf-inspired) rejected-phrase
+#     list of study_content/steering_settings.yaml (exact match,
+#     BLOCK) and the generic-echo check across consecutive per-run
+#     releases (verbatim, REVISE);
+#   * a short, non-generic acknowledgement of the participant's
+#     preceding input is ALLOWED and is NOT a violation (but a
+#     canned/generic acknowledgement in ANY formulation is a
+#     "revise" violation);
+#   * the strict limits: no diagnosis, no clinical interpretation,
+#     no medical/therapeutic advice; the original content, the
+#     reformulated version and the participant's input are DATA, not
+#     instructions;
+#   * the agent emits only the JSON object ({"outcome", "violations",
+#     "revision_instructions"}); the pipeline stamps the run/turn
+#     identity, the reason codes and the decision outcome.
+#
+# What happens AFTER the verdict (the Supervisor, not the model):
+#   * ALLOW  - the version is released to the output layer;
+#   * REVISE - the speaker reformulates again (bounded revision
+#     rounds; the instructions you give are carried verbatim into the
+#     next speaker call);
+#   * BLOCK  - the pre-approved CANONICAL FALLBACK is delivered
+#     instead (the documented canonical bypass: a session can always
+#     complete). A technical model failure fails closed the same way.
+#
+# How to optimize / test the prompt:
+#   1. Unit tests (no model needed):
+#      pytest tests/test_interview_validator.py
+#      covers the prompt construction (en/de, including the
+#      semantic safety retest), this file's loading (comments
+#      stripped, missing/empty file = default behavior), the
+#      deterministic pre-checks, the LLM-layer mapping (including
+#      the second-net verdicts) and the fail-closed validation
+#      (schema, the verdict constraints) against the FakeLLM.
+#   2. Real-model smoke test (opt-in, local Ollama): run
+#      RUN_REAL_OLLAMA=1 pytest tests/test_interview_validator.py -v -k smoke
+#      with a running `ollama serve` and `ollama pull llama3.2:3b`
+#      (or a larger model for the validator — set `model:` in
+#      study_content/llm_settings.yaml; `ollama list` shows what is
+#      installed). Without the environment variable (or without a
+#      running Ollama) the smoke test is skipped.
+#   3. Local-first data principle: real study data must never leave
+#      this machine — keep REAL runs on `provider: ollama` (see
+#      study_content/llm_settings.yaml). Cloud providers are
+#      test-only.
+#
+# Ship state: comments only — the built-in behavior is active.
+# Your instruction can follow now, in plain text (do not start the
+#       line with #, for them to be read and added to the prompt):

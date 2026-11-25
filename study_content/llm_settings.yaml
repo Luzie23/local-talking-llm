@@ -133,16 +133,41 @@ diagnostiker: {}
 #   # model: glm-5.3-flash
 sprecher: {}
 
-# The Validator (Phase 3.4): binding exit control, fail-closed.
-# Risk 4 of the plan: use a LARGER model here than for the other agents.
-# SUGGESTED CANDIDATES (final choice pending your decision):
-#   local:           the largest model you can run locally
-#   institution:     qwen3.8-27b (dense 27B, multi-step reasoning)
-#                    or glm-5.3 (500K context MoE, configurable
-#                    reasoning effort)
+# The Validator (Phase 3.4, implemented 2026-11-19): the BINDING
+# EXIT CONTROL on the Sprecher's version — the deterministic
+# pre-checks (role claims, assertive diagnostic wording, the
+# transparency leak, the WInf-inspired acknowledgement checks) plus
+# one semantic LLM call: the meaning fidelity AND the semantic
+# safety retest (the second net for the formulations the word-based
+# pre-checks cannot catch: paraphrased role claims / hedged
+# diagnostic assertions -> block, paraphrased leaks / generic
+# acknowledgements -> revise); fail-closed (a technical failure is
+# a BLOCK -> the canonical fallback). It is called on EVERY
+# question delivery, so low latency matters.
+#
+# Its system prompt has three parts (backend/interview_validator.py):
+#   1. the BUILT-IN instructions (code-pinned, bilingual): the
+#      per-agent `prompt_language` setting selects 'en' (default) or
+#      'de' — set it in `defaults` for all agents or in this block;
+#   2. your OPTIONAL additive instructions:
+#      prompts/validator_instruction.txt (researcher-editable — the
+#      same convention as the Diagnostiker's and the Sprecher's
+#      instruction files);
+#   3. the PINNED JSON SCHEMA section (code-pinned, appended last,
+#      identical in both languages) — the exact output contract.
+# MODEL (owner decision 2026-11-19): the local Ollama model
+# llama3.2:3b (the default below) FOR NOW — real study data stays
+# local. Plan risk 4 / open question 4: the Validator may
+# deliberately run on a LARGER model than the Diagnostiker/Sprecher
+# (the Phase 3.5 benchmark decides the per-agent split):
 # validator:
-#   provider: litellm
-#   model: qwen3.8-27b
+#   prompt_language: de   # if you want the German built-in prompt
+#   # or a different model / provider:
+#   # provider: litellm
+#   # model: qwen3.8-27b
+#   # or the largest model you can run locally:
+#   # provider: ollama
+#   # model: ...
 validator: {}
 
 # The Interventionsmonitor (Phase 4): the keyword/regex detection comes
