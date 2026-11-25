@@ -30,9 +30,11 @@ stubs are the DEFAULT wiring of the Supervisor:
       is backend/interview_sprecher.py — the stub stays the
       pure/deterministic DEFAULT wiring.
     * AllowAllValidator  — the allow-all Validator stub: it releases
-      every version (ALLOW); Phase 4 wires the binding exit control
-      (meaning fidelity, transparency, role conformance, non-diagnosis,
-      patient safety — fail-closed).
+      every version (ALLOW); the LLM implementation (Phase 3.4) is
+      backend/interview_validator.py — the deterministic pre-checks
+      (role claims, diagnostic wording, transparency, the WInf-inspired
+      acknowledgement checks) plus the semantic LLM meaning-fidelity
+      check, fail-closed.
 
 The OUTPUT layer is a pluggable port (OutputPort): in this step the
 default InMemoryOutputPort only records what the pipeline handed over
@@ -281,16 +283,27 @@ class Validator(Protocol):
     """
     The semantic Validator: the binding exit control on the
     Sprecher's version (meaning fidelity, transparency, role
-    conformance, non-diagnosis, patient safety). ALLOW / REVISE /
-    BLOCK; fail-closed — any internal error is a BLOCK.
+    conformance, non-diagnosis, patient safety, and — WInf-inspired,
+    the plan's step 3.4 target spec — the acknowledgement aspect).
+    ALLOW / REVISE / BLOCK; fail-closed — any internal error is a
+    BLOCK.
     """
 
     def validate(
-        self, output: SpeakerOutput, condition: StudyCondition | None = None
+        self,
+        output: SpeakerOutput,
+        condition: StudyCondition | None = None,
+        package: ApprovedContentPackage | None = None,
     ) -> ValidationDecision:
         """
-        Decide on one SpeakerOutput (the study condition is the
-        transparency/role constraint to check against).
+        Decide on one SpeakerOutput. The study condition is the
+        transparency/role constraint to check against; the package is
+        the ORIGINAL approved content of this turn — the reference the
+        LLM implementation (Phase 3.4, backend/interview_validator.py)
+        checks the reformulation against for the semantic
+        meaning-fidelity check (and the WInf-inspired acknowledgement
+        checks, which read the participant's preceding input from it).
+        None for implementations that do not need it (the stubs).
         """
         ...
 
@@ -425,12 +438,20 @@ interview_sprecher.py — the stub stays the deterministic DEFAULT
 class AllowAllValidator:
     """
     The allow-all Validator stub: it releases every version (ALLOW,
-    all aspects nominally checked, no reasons) — the binding exit
-    control (the real checks) arrives in Phase 4, fail-closed.
+    all aspects nominally checked, no reasons); the LLM implementation
+    (Phase 3.4, the real deterministic pre-checks + the semantic LLM
+    meaning-fidelity check, fail-closed) is backend/
+    interview_validator.py — the stub stays the pure/deterministic
+    DEFAULT wiring (like the other stubs, it keeps the same
+    validate() signature so the Supervisor's delivery chain does not
+    change).
     """
 
     def validate(
-        self, output: SpeakerOutput, condition: StudyCondition | None = None
+        self,
+        output: SpeakerOutput,
+        condition: StudyCondition | None = None,
+        package: ApprovedContentPackage | None = None,
     ) -> ValidationDecision:
         return ValidationDecision(
             run_id=output.run_id,

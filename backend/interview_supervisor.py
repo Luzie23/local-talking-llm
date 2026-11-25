@@ -2535,7 +2535,13 @@ class InterviewSupervisor:
         """
         current = speaker_output
         for round_no in range(1, self._max_validation_rounds + 1):
-            decision = self._validator.validate(current, self._study_condition)
+            # the ORIGINAL approved package is the reference the
+            # Validator checks the reformulation against (Phase 3.4:
+            # the semantic meaning-fidelity check + the WInf-inspired
+            # acknowledgement checks read it).
+            decision = self._validator.validate(
+                current, self._study_condition, package
+            )
             self._emit_validation(turn_id, decision)
             if decision.outcome is ValidationOutcome.ALLOW:
                 return current.content[0], decision

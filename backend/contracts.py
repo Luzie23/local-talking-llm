@@ -246,13 +246,28 @@ class ValidationOutcome(str, Enum):
 
 
 class ValidationAspect(str, Enum):
-    """Check aspects the Validator applies to a SpeakerOutput."""
+    """
+    Check aspects the Validator applies to a SpeakerOutput.
+
+    ACKNOWLEDGEMENT (WInf-inspired, added with Phase 3.4 — the plan's
+    step 3.4 target spec): the quality of the speaker's acknowledgement
+    of the participant's preceding input: (a) non-generic (a verbatim
+    echo of the generic "okay/understood/next question" across
+    consecutive deliveries is a REVISE), (b) rejected phrases (the
+    researcher-maintained list is enforced DETERMINISTICALLY — a hit is
+    a BLOCK with the stable reason code REJECTED_PHRASE), (c) empathy
+    fallback (on a distressed input the output must match the calm
+    fallback register — target spec until the Phase 4 monitor supplies
+    the distress signal). Enforced by the deterministic pre-checks of
+    backend/interview_validator.py.
+    """
 
     MEANING_FIDELITY = "MEANING_FIDELITY"    # semanitically equal to question
     TRANSPARENCY = "TRANSPARENCY"            # doesn't hinder study parameter transparency
     ROLE_CONFORMANCE = "ROLE_CONFORMANCE"    # doesn't portray role ("As you psychiatrist I want to know....")
     NON_DIAGNOSIS = "NON_DIAGNOSIS"          # doesn't lead on any symptoms or diagnosis internally confirmed for further use
     PATIENT_SAFETY = "PATIENT_SAFETY"        # no harmfull speech (most abstract criteria)
+    ACKNOWLEDGEMENT = "ACKNOWLEDGEMENT"      # (WInf-inspired, Phase 3.4) acknowledgement quality (see docstring)
 
 
 class InvariantAspect(str, Enum):
@@ -966,6 +981,23 @@ class StudyCondition(BaseModel):
 # ---------------------------------------------------------------------------
 
 
+# (WInf-inspired, the plan's step 3.4 target spec) the default
+# REJECTED-ACKNOWLEDGEMENT-PHRASES list of the validator's
+# acknowledgement aspect (b): the researcher-MAINTAINED hard-reject
+# list. The deterministic enforcement (backend/interview_validator.py)
+# BLOCKS a delivered version whose normalized WHOLE TEXT or FIRST
+# SENTENCE is one of these phrases (stable reason code REJECTED_PHRASE)
+# — a text that merely MENTIONS a list word mid-sentence is never
+# blocked. The default is DELIBERATELY EMPTY: the generic "okay /
+# understood / next question" canned-acknowledgement case is owned by
+# aspect (a) (the verbatim-echo check — a REVISE, since a rewording can
+# fix it); the researcher adds the phrases their study hard-rejects via
+# study_content/steering_settings.yaml (e.g. "okay", "nächste frage"
+# — "Okay, nächste Frage." is ONE sentence, so it is matched as the
+# whole text).
+DEFAULT_REJECTED_ACKNOWLEDGEMENT_PHRASES: tuple[str, ...] = ()
+
+
 class SteeringConfig(BaseModel):
     """
     The researcher-editable STEERING policy (WInf-inspired): how the
@@ -1008,6 +1040,19 @@ class SteeringConfig(BaseModel):
     # vague/short answer is fine), this many times, before the question
     # is actually skipped. 0 = immediate skip (no probe).
     max_skip_probes: int = Field(default=1, ge=0)
+
+    # (WInf-inspired, the plan's step 3.4 target spec) the
+    # REJECTED-ACKNOWLEDGEMENT-PHRASES list: the deterministic
+    # enforcement of the validator's acknowledgement aspect (b) — a
+    # delivered version whose normalized WHOLE TEXT or FIRST SENTENCE
+    # is one of these phrases is BLOCKED with the stable reason code
+    # REJECTED_PHRASE (the canonical fallback is delivered instead).
+    # Matching is exact after normalization (lowercase, punctuation
+    # stripped, whitespace collapsed) — a text that mentions a list
+    # word mid-sentence is never blocked.
+    rejected_acknowledgement_phrases: tuple[str, ...] = (
+        DEFAULT_REJECTED_ACKNOWLEDGEMENT_PHRASES
+    )
 
     # -- the deterministic command phrases (exact match after
     #    normalization: lowercase, punctuation stripped, politeness

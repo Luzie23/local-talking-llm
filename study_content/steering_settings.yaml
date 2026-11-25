@@ -38,6 +38,31 @@ max_rephrasings: null
 max_skip_probes: 1
 
 # ---------------------------------------------------------------------------
+# The (WInf-inspired, plan step 3.4) REJECTED-ACKNOWLEDGEMENT-PHRASES
+# list: the deterministic HARD-REJECT enforcement of the Validator's
+# acknowledgement aspect (backend/interview_validator.py). A
+# delivered version whose text (normalized: lowercase, punctuation
+# stripped, whitespace collapsed) IS one of these phrases — the
+# WHOLE text or its FIRST sentence — is BLOCKED with the stable
+# reason code REJECTED_PHRASE (the canonical fallback is delivered
+# instead). Matching is exact (whole text / first sentence after
+# normalization) — a question that merely MENTIONS a list word
+# mid-sentence is never blocked.
+#
+# The list is RESEARCHER-MAINTAINED and EMPTY by default: the generic
+# "okay / understood / next question" canned-acknowledgement case is
+# owned by the NON-GENERIC check (a verbatim echo across consecutive
+# deliveries is a REVISE — the rewording can fix it). Add the phrases
+# YOUR study hard-rejects here, e.g.:
+#   rejected_acknowledgement_phrases:
+#     - okay
+#     - nächste frage
+#     - okay nächste frage   ("Okay, nächste Frage." is ONE sentence,
+#                             so it is matched as the whole text)
+# ---------------------------------------------------------------------------
+rejected_acknowledgement_phrases: []
+
+# ---------------------------------------------------------------------------
 # The deterministic command phrases — EXACT match after normalization
 # (lowercase, punctuation stripped, the politeness fillers "bitte" /
 # "please" dropped), so "Bitte überspringen" and "please skip" match.
