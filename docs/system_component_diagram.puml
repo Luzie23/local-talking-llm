@@ -4,7 +4,7 @@
 ' Component diagram: implemented (white) vs. planned (amber, kept
 ' blank) vs. legacy-to-retire (red).
 ' Basis: RECONSTRUCTION_PLAN.md (Phases 0-8) + docs/interview_navi_design.md
-' Generated: 2026-11-05, branch Z.-Version
+' Generated: 2026-11-28, branch Z.-Version (Phases 0-3 implemented)
 ' =====================================================================
 
 skinparam componentStyle uml2
@@ -55,7 +55,7 @@ skinparam cloud {
     StereotypeFontColor<<test-only>> #7A5E14
 }
 
-title <b>Local Talking LLM — Multi-Agent Interview System</b>\n\n<font:small>Component diagram · implemented vs. planned vs. legacy · branch Z.-Version · 2026-11-05</font>
+title <b>Local Talking LLM — Multi-Agent Interview System</b>\n\n<font:small>Component diagram · implemented vs. planned vs. legacy · branch Z.-Version · Phases 0–3 implemented · 2026-11-28</font>
 
 legend right
   | Color | Meaning |
@@ -84,22 +84,25 @@ package "LEGACY PATH — retired at cutover" as LEGACY {
 
 package "INTERVIEW PIPELINE — new deterministic core" as CORE {
     component "InterviewSupervisor\norchestrator · **sole state writer** · all events logged\npipeline shape: Monitor → abort-check → Diagnostiker →\nNavigator → Sprecher → Validator → Output" as Supervisor
-    component "InterventionsMonitor" as Monitor <<planned · Ph. 4.1–4.4>>
-    component "Diagnostiker (LLM agent)" as Diagnostiker <<planned · Ph. 3.2>>
+    component "InterventionsMonitor" as Monitor <<planned · Ph. 4.1–4.5>>
+    component "Diagnostiker (LLM agent)\nANSWER_EVALUATION mode: NavigationAssessment (clarity · values\n· meaning-unit mapping · candidate-restricted next question)\nNAVIGATION mode: episode-identity judgment" as Diagnostiker
     component "InterviewNavigator\ndeterministic tool · authoritative interview structure\ncandidate set · postorder default navigation\ncriteria jumps · episodes model · deferred group completion" as Navigator
     component "CriteriaEngine\n4-valued logic (SATISFIED / NOT_SATISFIED / OPEN / UNCLEAR)\nonline evaluation, postorder over the hierarchy" as Criteria
-    component "Sprecher (LLM agent)" as Sprecher <<planned · Ph. 3.3>>
-    component "Semantischer Validator (LLM agent)" as Validator <<planned · Ph. 3.4>>
+    component "Sprecher (LLM agent)\nstateless reformulation of one ApprovedContentPackage\nWInf-inspired non-generic acknowledgement (preceding input)" as Sprecher
+    component "Semantischer Validator (LLM agent)\ndeterministic pre-checks + semantic LLM check\nALLOW / REVISE (bounded) / BLOCK · fail-closed\n· canonical fallback bypass" as Validator
     component "OutputPort\nreleased content + delivery_id;\ndelivered only after output-layer ACK" as OutputPort
-    component "InterviewRun\nstate machine · question states · episode registry\n(question, episode) once-only invariant · logged transitions" as Run
+    component "InterviewRun\nstate machine · question states · episode registry\n(question, episode) once-only invariant · logged transitions\npersisted steering/failure-policy bookkeeping (reask counters\n· consecutive model failures · pending failure choice)" as Run
     component "InterviewDefinition (v2 hierarchy)\nSection Group → Question Group → Single Question\nper-question answer types · import validation\n+ legacy linear-guide adapter" as Definition
 
     note bottom of CORE
-        Agent **protocols + stubs** are implemented
+        Agent **protocols + deterministic stubs** are kept
         (interview_agents.py: PassthroughMonitor,
         StubDiagnostiker, VerbatimSprecher,
-        AllowAllValidator, InMemoryOutputPort).
-        Real LLM-backed agents: Ph. 3.2–3.4 / Ph. 4.
+        AllowAllValidator, InMemoryOutputPort) — the default test
+        suite runs the pipeline end-to-end on them (no model,
+        no network). **Real LLM-backed agents: implemented
+        (Ph. 3.2–3.4, 2026-11-19/28).** The Interventionsmonitor
+        stays a stub until Ph. 4.
     end note
 }
 
@@ -107,6 +110,7 @@ package "LLM LAYER" as LLM {
     component "Structured LLM client (llm_clients.py)\nper-agent provider config (LLMSettings / ProviderConfig)\nstrict structured JSON + schema validation\nFakeLLM deterministic test double · golden-output tests opt-in" as LlmClient
     cloud "Ollama (local LLM\n— real study data stays local)" as Ollama
     cloud "MiniMax (cloud provider)" as MiniMax <<test-only>>
+    database "golden battery corpus (test-only)\ndata/syntheticInterviews/ — 10 synthetic SCID interviews\n(MDD / bipolar vignettes · episodes + question blocks labeled)" as GoldenCorpus <<test-only>>
 }
 
 package "MODALITY ADAPTERS (kept unchanged)" as MOD {
@@ -130,6 +134,7 @@ package "STUDY CONTENT (researcher-editable YAML/MD, no code)" as CONTENT {
     component "safety_keywords.yaml (+ sources)\n→ SUICIDAL_LANGUAGE channel (Ph. 4.1)" as SafetyKw
     component "prompts / behavior profiles\nstrict_clinical / flexible_conversational\n→ Sprecher config + Validator constraint" as Profiles
     component "llm_settings.yaml\nper-agent provider / model / temperature" as LlmSettings
+    component "steering_settings.yaml\nsteering & failure policy (re-ask kinds/bounds\n· model-failure threshold) · rejected-phrase list\n→ SteeringConfig (deterministic steering table)" as Steering
     component "patient profile" as PatientProfile <<planned · Ph. 3 context>>
     component "authoring frontend (researcher)\nresearcher → frontend → saved navigable object;\nYAML remains the input path until then" as Authoring <<planned · later input path>>
 }
@@ -183,6 +188,7 @@ Validator ..> LlmClient
 LlmClient --> Ollama
 LlmClient --> MiniMax
 LlmSettings --> LlmClient
+LlmClient ..> GoldenCorpus : <font:small>opt-in golden battery\n(RUN_REAL_OLLAMA=1 · tests/test_golden_interviews.py)</font>
 
 ' =========================== STUDY CONTENT =========================
 Settings --> Supervisor : <font:small>study config</font>
@@ -192,6 +198,8 @@ StudyCond ..> Validator : <font:small>check aspect</font>
 SafetyKw ..> Monitor
 Profiles ..> Sprecher : <font:small>config input</font>
 PatientProfile ..> Diagnostiker : <font:small>context</font>
+Steering --> Supervisor : <font:small>steering / failure policy</font>
+Steering ..> Validator : <font:small>rejected phrases</font>
 GuideV2 ..> Guides
 Authoring ..> Guides
 

@@ -277,3 +277,34 @@ With Whisper for listening, Ollama (or MiniMax) for the conversational core, and
 - [Original Blog Post](https://blog.duy-huynh.com/build-your-own-voice-assistant-and-run-it-locally/)
 
 ---
+
+## The Clinical Interview Pipeline (reconstruction plan, Phases 0–3)
+
+> This project is being rebuilt according to `RECONSTRUCTION_PLAN.md` (independent reconstruction of a multi-agent clinical interview system). The voice-assistant stack above (Whisper → Ollama → Piper) is unchanged and serves as the modality layer; the interview pipeline is layered on top of it. **Status (2026-11-28): Phases 0–3 implemented.** The default test suite is fully deterministic — real models are only involved in the opt-in tests below.
+
+### What exists now
+
+- **Deterministic core (Phases 0–2)** — `backend/contracts.py` (typed contracts, run events, the persisted `RunState` snapshot), `backend/interview_run.py` (run state machine, episode registry, the (question, episode) once-only invariant, persisted steering / failure-policy bookkeeping), `backend/interview_navigator.py` (v2 interview structure, candidate sets, 4-valued criteria logic, the episode model), `backend/steering_settings.py` (the deterministic steering / failure policy), `backend/interview_supervisor.py` (the orchestrator — sole state writer), `backend/store.py` (the JSONL event audit trail + crash-consistent `RunState` snapshots).
+- **LLM agent layer (Phase 3)** — `backend/llm_clients.py` (per-agent provider configuration from `study_content/llm_settings.yaml`, strict structured JSON output with schema validation, the deterministic `FakeLLM` test double) and the three agents behind the protocols of `backend/interview_agents.py`:
+  - the **Diagnostiker** (`backend/interview_diagnostiker.py`): answer evaluation (`NavigationAssessment` — clarity, navigation values, the documented meaning-unit mapping, next question restricted to the candidate set) and, in a second prompt mode (NAVIGATION), the **episode-identity judgment** for newly declared past episodes;
+  - the **Sprecher** (`backend/interview_sprecher.py`): stateless reformulation of approved content packages (WInf-inspired non-generic acknowledgement of the participant's preceding input);
+  - the **Validator** (`backend/interview_validator.py`): deterministic pre-checks + a semantic LLM check; ALLOW / REVISE (bounded revision loop) / BLOCK, fail-closed with the canonical fallback bypass.
+- **Study content (researcher-editable, no code)** — `study_content/`: `llm_settings.yaml` (per-agent provider / model / temperature), `steering_settings.yaml` (steering & failure policy, rejected-phrase list), `study_settings.yaml`, the interview guide YAMLs (`study_content/interviews/`), `safety_keywords.yaml` (+ sources), and the per-agent prompt instruction files (`study_content/prompts/`).
+
+### Testing
+
+- `make test` — the full default suite (deterministic; no model, no network).
+- **Opt-in real-model tests** (local-first: nothing runs by default). With a running local Ollama and the configured models pulled (`ollama list`), set `RUN_REAL_OLLAMA=1`:
+  - the per-agent real smoke tests: `pytest tests/test_interview_diagnostiker.py tests/test_interview_sprecher.py tests/test_interview_validator.py -v -k smoke`
+  - the **golden battery** (`tests/test_golden_interviews.py`): runs the ten synthetic interviews in `data/syntheticInterviews/` (whole SCID-style interviews of MDD / bipolar vignettes, episodes and question blocks labeled) through the real Diagnostiker, the real Sprecher → Validator chain, and the episode-identity golden cases. Subset / cap knobs: `GOLDEN_INTERVIEWS`, `GOLDEN_MAX_EXCHANGES`, `GOLDEN_SPEAKER_SAMPLES`, e.g. a small opt-in smoke on one interview:
+    `RUN_REAL_OLLAMA=1 GOLDEN_INTERVIEWS=01 GOLDEN_MAX_EXCHANGES=5 pytest tests/test_golden_interviews.py -v -s`
+- The corpus sanity tests (the parser for `data/syntheticInterviews/`) run in the DEFAULT suite, so a corpus format change is caught without a model.
+
+### Diagrams
+
+`docs/system_component_diagram.puml` and `docs/system_behavior_diagram.puml` describe the architecture (refreshed 2026-11-28 to the Phase 0–3 implementation state). The committed PNG renders are stale until regenerated with PlantUML (needs a JRE): `plantuml docs/system_component_diagram.puml docs/system_behavior_diagram.puml`.
+
+### What comes next (per the plan)
+
+Phase 4 (the Interventionsmonitor with its typed signals and the input-intent channel), then the deferred model benchmark (Phase 3.5 — the decisions are recorded in `RECONSTRUCTION_PLAN.md`), Phase 5 (the delivery protocol & frontend), Phase 6 (study condition & content migration), …
+

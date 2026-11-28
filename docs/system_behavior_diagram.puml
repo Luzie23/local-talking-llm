@@ -5,7 +5,7 @@
 ' PlantUML has no native Interaction Overview / Communication diagram,
 ' so this sequence diagram carries the interaction+control-flow role.
 ' Basis: RECONSTRUCTION_PLAN.md + docs/interview_navi_design.md
-' Generated: 2026-11-05, branch Z.-Version
+' Generated: 2026-11-28, branch Z.-Version (Phases 0-3 implemented)
 ' =====================================================================
 
 skinparam shadowing false
@@ -30,7 +30,7 @@ skinparam sequence {
     DividerFontSize 11
 }
 
-title <b>Local Talking LLM — Interview Session Behavior (Target Architecture)</b>\n\n<font:small>Sequence diagram · target behavior (today the pipeline runs with stub agents) · planned parts amber · 2026-11-05</font>
+title <b>Local Talking LLM — Interview Session Behavior (Target Architecture)</b>\n\n<font:small>Sequence diagram · target behavior (real LLM agents — deterministic stubs kept for the default suite) · planned parts amber · 2026-11-28</font>
 
 legend bottom right
   | Color | Meaning |
@@ -44,11 +44,11 @@ participant "Flask API\n(backend/app.py)" as API
 participant "STT\nfaster-whisper" as STT
 participant "InterviewSupervisor\nsole state writer" as S
 participant "InterventionsMonitor" as M <<planned · Ph. 4>> #FFF4D6
-participant "Diagnostiker (LLM)" as D <<planned · Ph. 3.2>> #FFF4D6
+participant "Diagnostiker (LLM)\nANSWER_EVALUATION + NAVIGATION modes" as D
 participant "InterviewNavigator" as N
 participant "CriteriaEngine\n(4-valued logic)" as C
-participant "Sprecher (LLM)" as SP <<planned · Ph. 3.3>> #FFF4D6
-participant "Validator (LLM)" as V <<planned · Ph. 3.4>> #FFF4D6
+participant "Sprecher (LLM)\nWInf-inspired acknowledgement" as SP
+participant "Validator (LLM)\npre-checks + semantic" as V
 participant "OutputPort" as O
 participant "TTS — Piper" as T
 participant "InterviewRun\n(state machine)" as R
@@ -97,10 +97,10 @@ loop until run COMPLETED or ABORTED
 
     S -> D : assess(answer, candidate set)
     D --> S : NavigationAssessment\n(clarity · navigation values · next question)
-    opt clarification needed (question still open)
-        S -> R : question → REVISED
-        S --> FE : clarification request (released + delivered)
-        note right of S : clarification cycle — turn ends here
+    opt steering re-ask needed (bounded policy — clarify / redirect / gentle / rephrase / skip-probe;\nWInf-inspired attempt counters, persisted in RunState)
+        S -> R : question → REVISED · reask bookkeeping (counters in RunState)
+        S --> FE : re-ask (released + delivered — pre-approved text until Ph. 4)
+        note right of S : steering cycle — turn ends here
     end
 
     S -> N : request next step
@@ -134,6 +134,18 @@ loop until run COMPLETED or ABORTED
         note right of S : canonical bypass → pre-approved fallback formulation
     end
 
+    opt technical model failure (agent call failed — steering/failure policy, WInf-inspired)
+        S -> R : note_model_failure (consecutive counter in RunState)
+        S -> E : MODEL_FAILURE (agent + detail)
+        alt below the failure threshold
+            S --> FE : resend prompt (pre-approved text)\n<font:small>no state change · no budget consumed · question stays DELIVERED</font>
+        else threshold reached (consecutive failures)
+            S -> R : failure choice pending (persisted with the snapshot)
+            S --> FE : continue / pause prompt (pre-approved text)
+            note right of S : next input decides (deterministic command check):\ncontinue → counter reset, answer resent ·\npause → ACTIVE → PAUSED (resumable, question re-asked on resume)
+        end
+    end
+
     S -> O : release content
     S -> R : delivery reserved (delivery_id)\n<font:color=#B08A2E>«planned · Ph. 5»</font>
     S -> E : DELIVERY_RESERVED
@@ -148,6 +160,7 @@ loop until run COMPLETED or ABORTED
     end
     FE -> S : delivery ACK\n<font:color=#B08A2E>«planned · Ph. 5 — retransmit on missing ACK»</font>
     S -> E : DELIVERY_ACKNOWLEDGED
+    S -> R : persist snapshot (crash-consistent pause / resume —\nsteering & failure bookkeeping included)
 end
 
 opt interview finished (all required questions answered)
