@@ -82,6 +82,7 @@ from interview_navigator import (
 )
 from interview_supervisor import InterviewSupervisor
 from steering_settings import load_steering_settings
+from store import RunStateRepository
 
 DEFINITION_VERSION = "steer_guide@v1"
 
@@ -1002,3 +1003,162 @@ class TestTechnicalFailurePolicy(unittest.TestCase):
         self.assertTrue(out3.model_failure)
         self.assertEqual(out3.consecutive_model_failures, 1)
         self.assertFalse(out3.failure_choice_pending)
+
+
+class TestSteeringPersistence(unittest.TestCase):
+    """
+    (WInf-inspired, plan §5 open question 7, DECIDED 2026-11-25) the
+    steering / failure-policy bookkeeping in the PERSISTED run state:
+    every snapshot the Supervisor saves carries the per-kind re-ask
+    counters, the last re-ask kind, the consecutive model-failure count
+    and the pending continue/pause choice — so a mid-run pause stays
+    crash-consistent and resumable across a server restart (the store
+    level: load the snapshot from a FRESH repository over the same
+    directory and the bookkeeping is intact).
+    """
+
+    def make_supervisor(
+        self, monitor=None, diagnostiker=None, repository=None
+    ):
+        return InterviewSupervisor(
+            make_steering_definition(),
+            monitor=monitor,
+            diagnostiker=diagnostiker,
+            repository=repository,
+        )
+
+    def test_reask_counters_are_persisted_with_the_snapshot(self):
+        """
+        The re-ask round (UNCLEAR -> REASK clarify, then CLEAR ->
+        PROCEED): the per-kind counter and the last re-ask kind are in
+        the snapshot of the re-asked turn, and CLEARED in the snapshot
+        after the question closes.
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = RunStateRepository(root_dir=tmp)
+            diagnostiker = ScriptedDiagnostiker(
+                clarities=[AnswerClarity.UNCLEAR, AnswerClarity.CLEAR],
+                values={"v_mood": True},
+            )
+            sup = self.make_supervisor(
+                diagnostiker=diagnostiker, repository=repo
+            )
+            sup.start()
+            # the first answer: UNCLEAR -> REASK (clarify) — the
+            # question is re-offered and the bookkeeping is persisted:
+            out1 = sup.receive_input("Hmm, so schwer zu sagen.")
+            self.assertEqual(out1.question_id, "sq_a")
+            self.assertIs(
+                sup.run.question_state("sq_a"), QuestionState.DELIVERED
+            )
+            loaded = repo.load_state(sup.run_id)
+            self.assertEqual(
+                loaded.reask_counts, {"sq_a": {"clarify": 1}}
+            )
+            self.assertEqual(loaded.last_reask_kind, {"sq_a": "clarify"})
+            self.assertEqual(loaded.consecutive_model_failures, 0)
+            self.assertFalse(loaded.failure_choice_pending)
+            # the re-asked answer: CLEAR -> PROCEED — the question
+            # closes and the bookkeeping is reset (in the snapshot):
+            out2 = sup.receive_input("Ja, meine Stimmung ist gesenkt.")
+            self.assertIs(
+                sup.run.question_state("sq_a"), QuestionState.CLOSED
+            )
+            self.assertEqual(out2.question_id, "sq_b")
+            loaded2 = repo.load_state(sup.run_id)
+            self.assertEqual(loaded2.reask_counts, {})
+            self.assertEqual(loaded2.last_reask_kind, {})
+
+    def test_the_failure_choice_is_crash_consistent(self):
+        """
+        The technical-failure protocol at the threshold: the snapshot
+        saved with the CHOICE OFFER carries the consecutive-failure
+        count and the pending choice (a crash right after the offer
+        leaves the run resumable); the PAUSE choice snapshots a frozen
+        PAUSED run with the choice resolved; the RESUME restarts the
+        failure policy. A fresh repository (the simulated server
+        restart) reads the same state from disk.
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = RunStateRepository(root_dir=tmp)
+            diagnostiker = ScriptedDiagnostiker(failures=3)
+            sup = self.make_supervisor(
+                diagnostiker=diagnostiker, repository=repo
+            )
+            sup.start()
+            for i in range(3):
+                out = sup.receive_input(f"Antwort {i + 1}")
+            self.assertTrue(out.failure_choice_pending)
+            # the snapshot of the choice-offer turn carries the
+            # bookkeeping — the question is still DELIVERED:
+            loaded = repo.load_state(sup.run_id)
+            self.assertEqual(loaded.consecutive_model_failures, 3)
+            self.assertTrue(loaded.failure_choice_pending)
+            self.assertIs(loaded.status, RunStatus.ACTIVE)
+            self.assertEqual(
+                loaded.question_states["sq_a"], QuestionState.DELIVERED
+            )
+            # the simulated server RESTART: a fresh repository over
+            # the same directory reads the same crash-consistent state:
+            restarted = RunStateRepository(root_dir=tmp)
+            restored = restarted.load_state(sup.run_id)
+            self.assertEqual(restored.consecutive_model_failures, 3)
+            self.assertTrue(restored.failure_choice_pending)
+            # the participant chooses PAUSE: the snapshot is a frozen
+            # PAUSED run — the choice is resolved (cleared), the count
+            # kept, the question still DELIVERED (re-asked on resume):
+            sup.receive_input("Bitte pausieren")
+            self.assertIs(sup.status, RunStatus.PAUSED)
+            loaded_p = repo.load_state(sup.run_id)
+            self.assertIs(loaded_p.status, RunStatus.PAUSED)
+            self.assertFalse(loaded_p.failure_choice_pending)
+            self.assertEqual(loaded_p.consecutive_model_failures, 3)
+            self.assertEqual(
+                loaded_p.question_states["sq_a"], QuestionState.DELIVERED
+            )
+            # the RESUME restarts the failure policy (the counter and
+            # the pending choice are cleared and persisted), and the
+            # pending question is re-asked:
+            out_r = sup.resume_run()
+            self.assertIs(sup.status, RunStatus.ACTIVE)
+            self.assertEqual(out_r.question_id, "sq_a")
+            loaded_r = repo.load_state(sup.run_id)
+            self.assertEqual(loaded_r.consecutive_model_failures, 0)
+            self.assertFalse(loaded_r.failure_choice_pending)
+
+    def test_the_skip_probe_counter_is_persisted(self):
+        """
+        The skip-request protocol (the pre-checks run BEFORE the
+        Diagnostiker — no LLM): the skip_probe counter is persisted
+        with the probe re-ask, and cleared once the question is
+        skipped at the probe threshold.
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = RunStateRepository(root_dir=tmp)
+            diagnostiker = ScriptedDiagnostiker()
+            sup = self.make_supervisor(
+                diagnostiker=diagnostiker, repository=repo
+            )
+            sup.start()
+            # the FIRST skip request: the question is probed (attempt
+            # 1) — the counter is persisted with the snapshot:
+            out1 = sup.receive_input("Bitte überspringen")
+            self.assertEqual(out1.question_id, "sq_a")
+            loaded = repo.load_state(sup.run_id)
+            self.assertEqual(
+                loaded.reask_counts, {"sq_a": {"skip_probe": 1}}
+            )
+            self.assertEqual(loaded.last_reask_kind, {"sq_a": "skip_probe"})
+            # the SECOND skip request: the probe threshold
+            # (max_skip_probes=1) is reached — the question is skipped
+            # and the bookkeeping is reset (in the snapshot):
+            out2 = sup.receive_input("skip")
+            self.assertIs(
+                sup.run.question_state("sq_a"), QuestionState.SKIPPED
+            )
+            self.assertEqual(out2.question_id, "sq_b")
+            loaded2 = repo.load_state(sup.run_id)
+            self.assertEqual(loaded2.reask_counts, {})
+            self.assertEqual(loaded2.last_reask_kind, {})
+            # the Diagnostiker was never called (no LLM involved):
+            self.assertEqual(diagnostiker.calls, 0)

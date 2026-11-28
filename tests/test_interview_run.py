@@ -1300,3 +1300,203 @@ class TestOutOfScopeExit(unittest.TestCase):
         self.assertEqual(run.snapshot().active_episode, "ep_1")
         run.set_active_episode("now", "back to the now-episode")
         self.assertEqual(run.snapshot().active_episode, "now")
+
+
+class TestSteeringBookkeeping(unittest.TestCase):
+    """
+    (WInf-inspired) the steering / failure-policy bookkeeping as part of
+    the PERSISTED run state (RECONSTRUCTION_PLAN.md §5, open question 7,
+    DECIDED 2026-11-25): the per-kind re-ask counters of the in-flight
+    question, the last steering re-ask kind, the consecutive technical
+    (model) failure count and the pending continue/pause choice. Like
+    the value readings, mutating them is a STORE operation (no
+    transition-table move) — but, unlike the supervisor-operational
+    turn/delivery bookkeeping, they are carried by every snapshot, so a
+    mid-run pause stays crash-consistent and resumable across a server
+    restart.
+    """
+
+    def drive_delivered(self, run: InterviewRun, question_id: str) -> None:
+        run.require_question(question_id, "nav")
+        run.reserve_question(question_id, "nav")
+        run.deliver_question(question_id, "output layer")
+
+    def test_record_reask_increments_the_per_kind_counters(self):
+        run = make_run()
+        self.drive_delivered(run, "sq_1.1.1")
+        # the first re-ask (kind clarify): attempt 1, the kind is
+        # recorded as the question's LAST re-ask kind:
+        self.assertEqual(run.record_reask("sq_1.1.1", "clarify"), 1)
+        self.assertEqual(
+            run.reask_counts_for("sq_1.1.1"), {"clarify": 1}
+        )
+        self.assertEqual(run.last_reask_kind("sq_1.1.1"), "clarify")
+        # a SECOND kind has its own counter (WInf: one redirect does
+        # not consume the clarification budget) and becomes the last
+        # kind:
+        self.assertEqual(run.record_reask("sq_1.1.1", "redirect"), 1)
+        self.assertEqual(
+            run.reask_counts_for("sq_1.1.1"), {"clarify": 1, "redirect": 1}
+        )
+        self.assertEqual(run.last_reask_kind("sq_1.1.1"), "redirect")
+        # a further re-ask of the first kind increments THAT counter:
+        self.assertEqual(run.record_reask("sq_1.1.1", "clarify"), 2)
+        self.assertEqual(
+            run.reask_counts_for("sq_1.1.1"), {"clarify": 2, "redirect": 1}
+        )
+        # the other question has no counters of its own ({} — never
+        # re-asked) and the views are copies (no aliasing):
+        self.assertEqual(run.reask_counts_for("sq_1.1.2"), {})
+        self.assertIsNone(run.last_reask_kind("sq_1.1.2"))
+        counts = run.reask_counts
+        counts["sq_1.1.1"]["clarify"] = 99  # mutating the copy
+        self.assertEqual(
+            run.reask_counts_for("sq_1.1.1"), {"clarify": 2, "redirect": 1}
+        )
+
+    def test_record_reask_requires_an_in_flight_question(self):
+        run = make_run()
+        # UNSEEN (not even required yet):
+        with self.assertRaises(IllegalTransitionError):
+            run.record_reask("sq_1.1.1", "clarify")
+        # RESERVED (required + reserved, not delivered yet):
+        run.require_question("sq_1.1.1", "nav")
+        run.reserve_question("sq_1.1.1", "nav")
+        with self.assertRaises(IllegalTransitionError):
+            run.record_reask("sq_1.1.1", "clarify")
+        # CLOSED (the question left the in-flight state): the question
+        # is already RESERVED above, so deliver it (no re-require):
+        run.deliver_question("sq_1.1.1", "output layer")
+        run.record_answer("sq_1.1.1", "participant answered")
+        run.close_question("sq_1.1.1", "no information missing")
+        with self.assertRaises(IllegalTransitionError):
+            run.record_reask("sq_1.1.1", "clarify")
+        # an unknown question id fails loudly (ValueError, as in the
+        # other question operations):
+        with self.assertRaises(ValueError):
+            run.record_reask("sq_missing", "clarify")
+
+    def test_clear_question_reask_bookkeeping(self):
+        run = make_run()
+        self.drive_delivered(run, "sq_1.1.1")
+        run.record_reask("sq_1.1.1", "skip_probe")
+        # the question leaves the in-flight state (the skip): its
+        # counters and last re-ask kind are reset:
+        run.skip_question("sq_1.1.1", "steering: skipped (explicit)")
+        run.clear_question_reask_bookkeeping("sq_1.1.1")
+        self.assertEqual(run.reask_counts_for("sq_1.1.1"), {})
+        self.assertIsNone(run.last_reask_kind("sq_1.1.1"))
+        # ... and it is a no-op for a question that was never re-asked:
+        run.clear_question_reask_bookkeeping("sq_1.1.2")
+        self.assertEqual(run.reask_counts_for("sq_1.1.2"), {})
+
+    def test_the_failure_counter_and_the_pending_choice(self):
+        run = make_run()
+        self.assertEqual(run.consecutive_model_failures, 0)
+        self.assertFalse(run.failure_choice_pending)
+        # consecutive failures accumulate ...
+        self.assertEqual(run.note_model_failure(), 1)
+        self.assertEqual(run.note_model_failure(), 2)
+        self.assertEqual(run.consecutive_model_failures, 2)
+        # ... and restart at a successful turn / the 'continue' choice:
+        run.clear_model_failures()
+        self.assertEqual(run.consecutive_model_failures, 0)
+        # the pending continue/pause choice is armed / cleared:
+        run.set_failure_choice_pending(True)
+        self.assertTrue(run.failure_choice_pending)
+        run.set_failure_choice_pending(False)
+        self.assertFalse(run.failure_choice_pending)
+        # clearing the counter / the choice never touches the re-ask
+        # counters of the in-flight question (independent bookkeeping):
+        self.drive_delivered(run, "sq_1.1.1")
+        run.record_reask("sq_1.1.1", "clarify")
+        run.note_model_failure()
+        run.clear_model_failures()
+        run.set_failure_choice_pending(True)
+        run.set_failure_choice_pending(False)
+        self.assertEqual(run.reask_counts_for("sq_1.1.1"), {"clarify": 1})
+
+    def test_the_bookkeeping_respects_the_run_lifecycle(self):
+        run = make_run()
+        self.drive_delivered(run, "sq_1.1.1")
+        # a PAUSED run is frozen: the steering / failure-policy
+        # operations are not question/criterion transitions, but the
+        # run-level guard applies to them as well (a pause is a frozen
+        # snapshot — nothing may move while it is held):
+        run.pause_run("failure choice: the participant pauses")
+        with self.assertRaises(IllegalTransitionError):
+            run.record_reask("sq_1.1.1", "clarify")
+        with self.assertRaises(IllegalTransitionError):
+            run.clear_question_reask_bookkeeping("sq_1.1.1")
+        with self.assertRaises(IllegalTransitionError):
+            run.note_model_failure()
+        with self.assertRaises(IllegalTransitionError):
+            run.clear_model_failures()
+        with self.assertRaises(IllegalTransitionError):
+            run.set_failure_choice_pending(True)
+        # ... but the resume restarts the failure policy (PAUSED ->
+        # ACTIVE first, then the counters are cleared — the
+        # Supervisor's resume_run() sequence):
+        run.resume_run("the participant resumes")
+        run.clear_model_failures()
+        run.set_failure_choice_pending(False)
+        self.assertEqual(run.consecutive_model_failures, 0)
+        self.assertFalse(run.failure_choice_pending)
+        # a TERMINAL run (COMPLETED) is the same:
+        run.complete_run("nothing more to ask")
+        with self.assertRaises(IllegalTransitionError):
+            run.note_model_failure()
+        with self.assertRaises(IllegalTransitionError):
+            run.set_failure_choice_pending(True)
+
+    def test_the_snapshot_carries_the_bookkeeping(self):
+        run = make_run()
+        self.drive_delivered(run, "sq_1.1.1")
+        run.record_reask("sq_1.1.1", "clarify")
+        run.record_reask("sq_1.1.1", "redirect")
+        self.assertEqual(run.note_model_failure(), 1)
+        run.set_failure_choice_pending(True)
+        snapshot = run.snapshot(2)
+        self.assertEqual(
+            snapshot.reask_counts, {"sq_1.1.1": {"clarify": 1, "redirect": 1}}
+        )
+        self.assertEqual(snapshot.last_reask_kind, {"sq_1.1.1": "redirect"})
+        self.assertEqual(snapshot.consecutive_model_failures, 1)
+        self.assertTrue(snapshot.failure_choice_pending)
+        # the pristine run (nothing happened) snapshots empty:
+        pristine = make_run()
+        p = pristine.snapshot(1)
+        self.assertEqual(p.reask_counts, {})
+        self.assertEqual(p.last_reask_kind, {})
+        self.assertEqual(p.consecutive_model_failures, 0)
+        self.assertFalse(p.failure_choice_pending)
+        # a JSON round-trip keeps the bookkeeping (the snapshot is the
+        # persisted value — this is what the store writes to disk):
+        restored = type(snapshot).model_validate_json(
+            snapshot.model_dump_json()
+        )
+        self.assertEqual(restored.reask_counts, snapshot.reask_counts)
+        self.assertEqual(restored.last_reask_kind, snapshot.last_reask_kind)
+        self.assertEqual(
+            restored.consecutive_model_failures,
+            snapshot.consecutive_model_failures,
+        )
+        self.assertEqual(
+            restored.failure_choice_pending, snapshot.failure_choice_pending
+        )
+        # a snapshot written BEFORE the fields were introduced (an
+        # old-format state.json) still loads — the defaults are the
+        # pristine values (backward compatibility):
+        old_format = snapshot.model_dump()
+        for key in (
+            "reask_counts",
+            "last_reask_kind",
+            "consecutive_model_failures",
+            "failure_choice_pending",
+        ):
+            old_format.pop(key)
+        legacy = type(snapshot).model_validate(old_format)
+        self.assertEqual(legacy.reask_counts, {})
+        self.assertEqual(legacy.last_reask_kind, {})
+        self.assertEqual(legacy.consecutive_model_failures, 0)
+        self.assertFalse(legacy.failure_choice_pending)

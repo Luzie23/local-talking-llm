@@ -792,5 +792,58 @@ class TestInputAndAbortContracts(unittest.TestCase):
         self.assertEqual(event3.cause.value, "safety_early_stop")
 
 
+class TestRunStateSteeringBookkeeping(unittest.TestCase):
+    """
+    (WInf-inspired, plan §5 open question 7, DECIDED 2026-11-25) the
+    steering / failure-policy bookkeeping fields of the RunState
+    snapshot: the per-kind re-ask counters of the in-flight question,
+    the last steering re-ask kind, the consecutive technical (model)
+    failure count and the pending continue/pause choice. A mid-run
+    pause must stay crash-consistent and resumable across a server
+    restart, so the snapshot carries them.
+    """
+
+    def test_the_fields_default_to_the_pristine_values(self):
+        state = RunState(run_id=new_run_id(), definition_version="guide@v2")
+        self.assertEqual(state.reask_counts, {})
+        self.assertEqual(state.last_reask_kind, {})
+        self.assertEqual(state.consecutive_model_failures, 0)
+        self.assertFalse(state.failure_choice_pending)
+
+    def test_the_fields_roundtrip_through_json(self):
+        state = RunState(
+            run_id=new_run_id(),
+            definition_version="guide@v2",
+            reask_counts={"sq_01": {"clarify": 2, "skip_probe": 1}},
+            last_reask_kind={"sq_01": "skip_probe"},
+            consecutive_model_failures=3,
+            failure_choice_pending=True,
+        )
+        restored = RunState.model_validate_json(state.model_dump_json())
+        self.assertEqual(restored.reask_counts, state.reask_counts)
+        self.assertEqual(restored.last_reask_kind, state.last_reask_kind)
+        self.assertEqual(
+            restored.consecutive_model_failures, 3
+        )
+        self.assertTrue(restored.failure_choice_pending)
+        # bumped() keeps the bookkeeping (the snapshot advances by
+        # exactly one version and carries its state):
+        bumped = state.bumped()
+        self.assertEqual(bumped.run_version, state.run_version + 1)
+        self.assertEqual(bumped.reask_counts, state.reask_counts)
+        self.assertEqual(
+            bumped.consecutive_model_failures,
+            state.consecutive_model_failures,
+        )
+
+    def test_the_failure_count_is_non_negative(self):
+        with self.assertRaises(ValidationError):
+            RunState(
+                run_id=new_run_id(),
+                definition_version="guide@v2",
+                consecutive_model_failures=-1,
+            )
+
+
 if __name__ == "__main__":
     unittest.main()
