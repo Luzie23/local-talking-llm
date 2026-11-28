@@ -97,11 +97,17 @@ identity of a newly declared past episode (the NAVIGATION prompt
 mode, judge_pending_episode): a technical failure of that call logs
 the model_failure event, keeps the PENDING state open and fails
 loudly (no silent decision — the clinician retries or decides
-manually). The WInf-inspired bookkeeping
-behind that (per-question item-turn history, last re-ask kind, the
-per-kind re-ask counters) is in-memory SUPERVISOR state — it is
+manually). The WInf-inspired bookkeeping behind that (the per-kind
+re-ask counters, the last re-ask kind, the consecutive model-failure
+count, the pending continue/pause choice) is part of the PERSISTED
+run state (the InterviewRun carries it; plan §5, open question 7,
+DECIDED 2026-11-25) — every snapshot carries it, so a mid-run pause
+stays crash-consistent and resumable across a server restart; it is
 reset when the question leaves the in-flight state (close / skip / a
-new episode re-entry); the unedited answers and every decision stay
+new episode re-entry). The per-question item-turn history (the
+earlier answers of the re-ask round) stays SUPERVISOR-operational
+state (the unedited answers stay documented independently by the
+input events); the unedited answers and every decision stay
 auditable via the event stream (the input events, the agent output,
 the state-transition causes).
 """
@@ -414,35 +420,29 @@ class InterviewSupervisor:
         # judge_pending_episode).
         self._pending_source: str | None = None
         # (WInf-inspired) the steering / failure-policy bookkeeping —
-        # operational state of the PIPELINE (not of the run's state
-        # machine): the consecutive technical (model) failure count
-        # (restarts at a successful turn / a 'continue' choice / a
-        # resume), the pending continue/pause choice after the failure
-        # threshold, and the per-kind re-ask counters of the in-flight
-        # question (question_id -> {kind wire value: count} — the
-        # per-kind attempt counters; reset when the question leaves
-        # the in-flight state or is re-asked for another episode).
-        # The AUDIT TRAIL of both policies lives in the event stream
-        # (the model_failure events, the skip/revise causes, the
-        # state transitions) — see RECONSTRUCTION_PLAN.md §5 (open
-        # question 7) on persisting the counters in the run state.
-        self._consecutive_model_failures = 0
-        self._failure_choice_pending = False
-        self._reask_counts: dict[str, dict[str, int]] = {}
+        # the per-kind re-ask counters, the last re-ask kind, the
+        # consecutive technical (model) failure count and the pending
+        # continue/pause choice — lives in the InterviewRun (the
+        # PERSISTED run state; plan §5, open question 7, DECIDED
+        # 2026-11-25): every snapshot carries it, so a mid-run pause
+        # stays crash-consistent and resumable across a server
+        # restart, and the counters are reset when the question
+        # leaves the in-flight state or is re-asked for another
+        # episode. The AUDIT TRAIL of both policies lives in the event
+        # stream (the model_failure events, the skip/revise causes,
+        # the state transitions).
         # (WInf-inspired, Phase 3.2) the per-question ITEM-TURN history
         # ((turn_id, transcript) of the participant's earlier answers
         # in the current round of a REVISED question): the re-asked
         # answer is evaluated TOGETHER WITH them (the clarification
         # completes the first answer, it does not replace it). The
         # unedited answers stay documented independently by the input
-        # events — this is the Diagnostiker's prompt context only.
-        # Reset when the question leaves the in-flight state (PROCEED /
-        # SKIP / a new episode re-entry).
+        # events — this is the Diagnostiker's prompt context only, and
+        # SUPERVISOR-operational state (not part of the persisted run
+        # state — plan §5, open question 7). Reset when the question
+        # leaves the in-flight state (PROCEED / SKIP / a new episode
+        # re-entry).
         self._item_turns: dict[str, list[tuple[str, str]]] = {}
-        # (WInf-inspired, Phase 3.2) the wire value of the kind of the
-        # LAST steering re-ask given for an in-flight question (absent
-        # for a first-time ask); the same reset points as the counters.
-        self._last_reask_kind: dict[str, str] = {}
         if repository is not None:
             repository.create_run(self._run.snapshot(1))
             self._events_store = repository.event_store(self.run_id)
@@ -572,17 +572,21 @@ class InterviewSupervisor:
 
     @property
     def consecutive_model_failures(self) -> int:
-        """(WInf-inspired) the current consecutive technical-failure count."""
-        return self._consecutive_model_failures
+        """
+        (WInf-inspired) the current consecutive technical-failure count
+        (part of the PERSISTED run state — plan §5, open question 7).
+        """
+        return self._run.consecutive_model_failures
 
     @property
     def failure_choice_pending(self) -> bool:
         """
         (WInf-inspired) True while the participant must still answer the
         continue/pause choice offered after the technical-failure
-        threshold (the next input is the deterministic choice check).
+        threshold (the next input is the deterministic choice check;
+        part of the PERSISTED run state — plan §5, open question 7).
         """
-        return self._failure_choice_pending
+        return self._run.failure_choice_pending
 
 
     # ------------------------------------------------------------------
@@ -935,12 +939,12 @@ class InterviewSupervisor:
                 f"{episode_id!r}"
             )
         # (WInf-inspired) a new episode is a NEW round: the per-kind
-        # re-ask counters, the item-turn history and the last re-ask
-        # kind of the re-opened questions start fresh (Phase 3.2).
+        # re-ask counters and the last re-ask kind (in the PERSISTED
+        # run state) and the item-turn history (supervisor-operational)
+        # of the re-opened questions start fresh (Phase 3.2).
         for qid in reopened:
-            self._reask_counts.pop(qid, None)
+            self._run.clear_question_reask_bookkeeping(qid)
             self._item_turns.pop(qid, None)
-            self._last_reask_kind.pop(qid, None)
         first = reopened[0]
         self._run.reserve_question(
             first, f"{cause} (first re-opened question {first})"
@@ -1149,7 +1153,7 @@ class InterviewSupervisor:
         # turn ended at/over the technical-failure threshold, so THIS
         # input is the participant's continue/pause decision —
         # determined deterministically (no LLM).
-        if self._failure_choice_pending:
+        if self._run.failure_choice_pending:
             return self._handle_failure_choice(turn, content, signals)
         # 2. the abort check: an AbortRequestSignal does NOT stop the
         #    interview — it only informs the participant that they may
@@ -1233,8 +1237,9 @@ class InterviewSupervisor:
                 turn, question_id, signals, abort_available, exc
             )
         self._emit_agent_output(turn, AgentName.DIAGNOSTIKER, assessment)
-        # a successful agent call restarts the failure count.
-        self._consecutive_model_failures = 0
+        # a successful agent call restarts the failure count (the
+        # counter is part of the persisted run state).
+        self._run.clear_model_failures()
         readings = [
             ValueReading(name=name, value=value, reliable=True)
             for name, value in assessment.navigation_values.items()
@@ -1246,7 +1251,7 @@ class InterviewSupervisor:
         steering = steering_decision(
             intent,
             assessment.answer_clarity,
-            self._reask_counts.get(question_id, {}),
+            self._run.reask_counts_for(question_id),
             self._steering,
         )
         if steering.action is SteeringAction.SKIP:
@@ -1268,18 +1273,19 @@ class InterviewSupervisor:
             # is REVISED. The kind owns its counter (the per-kind
             # attempt counter; the budget is consumed here).
             kind = steering.reask_kind or ReaskKind.CLARIFICATION
-            counts = self._reask_counts.setdefault(question_id, {})
-            counts[kind.value] = counts.get(kind.value, 0) + 1
-            # (WInf-inspired, Phase 3.2) the item-turn history: THIS
-            # answer joins the question's earlier answers — the
-            # re-asked answer is evaluated TOGETHER WITH it (the
-            # clarification completes the first answer, it does not
-            # replace it); the last re-ask kind is remembered for the
-            # context of the next turn.
+            # (WInf-inspired) the per-kind re-ask counter is incremented
+            # and the kind is recorded as the question's LAST re-ask
+            # kind — in the PERSISTED run state (plan §5, open question
+            # 7); the attempt number goes into the audit cause.
+            attempt = self._run.record_reask(question_id, kind.value)
+            # (WInf-inspired, Phase 3.2) the item-turn history
+            # (supervisor-operational): THIS answer joins the
+            # question's earlier answers — the re-asked answer is
+            # evaluated TOGETHER WITH it (the clarification completes
+            # the first answer, it does not replace it).
             self._item_turns.setdefault(question_id, []).append(
                 (turn, content)
             )
-            self._last_reask_kind[question_id] = kind.value
             self.apply_answer(
                 question_id,
                 readings,
@@ -1289,7 +1295,7 @@ class InterviewSupervisor:
             self._run.revise_question(
                 question_id,
                 f"steering: re-ask kind={kind.value} "
-                f"(attempt {counts[kind.value]}) — {steering.reason}",
+                f"(attempt {attempt}) — {steering.reason}",
             )
             out = self.require_and_reserve_next()
             self._drain_transitions()
@@ -1319,11 +1325,12 @@ class InterviewSupervisor:
         # 4. PROCEED — apply the answer (record + close + the online
         #    criteria + the group consequences — the single writer).
         #    (WInf-inspired) the question leaves the in-flight state:
-        #    its per-kind re-ask counters AND its item-turn history
-        #    (the earlier answers of the re-ask round) are reset.
-        self._reask_counts.pop(question_id, None)
+        #    its per-kind re-ask counters and last re-ask kind (in the
+        #    PERSISTED run state) AND its item-turn history (the
+        #    earlier answers of the re-ask round, supervisor-
+        #    operational) are reset.
+        self._run.clear_question_reask_bookkeeping(question_id)
         self._item_turns.pop(question_id, None)
-        self._last_reask_kind.pop(question_id, None)
         out = self.apply_answer(
             question_id,
             readings,
@@ -1405,7 +1412,10 @@ class InterviewSupervisor:
         evaluator.
         """
         qdef = self._definition.question_by_id(question_id)
-        counts = self._reask_counts.get(question_id, {})
+        # (WInf-inspired) the re-ask state comes from the PERSISTED run
+        # state (plan §5, open question 7 — a restart mid re-ask round
+        # loses nothing):
+        counts = self._run.reask_counts_for(question_id)
         episode = self._run.episodes.get(self._run.active_episode)
         return DiagnostikerContext(
             question_id=question_id,
@@ -1422,7 +1432,7 @@ class InterviewSupervisor:
                 (v.name, v.type) for v in self._definition.values
             ),
             is_revised=bool(counts),
-            last_reask_kind=self._last_reask_kind.get(question_id),
+            last_reask_kind=self._run.last_reask_kind(question_id),
             reask_counts=dict(counts),
             item_turns=tuple(self._item_turns.get(question_id, ())),
             active_episode_id=(
@@ -1474,7 +1484,7 @@ class InterviewSupervisor:
         next question.
         """
         decision = skip_request_decision(
-            self._reask_counts.get(question_id, {}),
+            self._run.reask_counts_for(question_id),
             self._steering,
             skip_reason,
         )
@@ -1489,19 +1499,19 @@ class InterviewSupervisor:
                 preceding_input=preceding_input,
             )
         kind = ReaskKind.SKIP_PROBE
-        counts = self._reask_counts.setdefault(question_id, {})
-        counts[kind.value] = counts.get(kind.value, 0) + 1
-        # (WInf-inspired, Phase 3.2) the last re-ask kind is recorded
-        # (the skip REQUEST is not an answer — no item turn is
-        # appended: no readings, the question is probed, not answered).
-        self._last_reask_kind[question_id] = kind.value
+        # (WInf-inspired) the probe counter is incremented and the kind
+        # recorded as the question's LAST re-ask kind — in the
+        # PERSISTED run state (plan §5, open question 7). The skip
+        # REQUEST is not an answer — no item turn is appended: no
+        # readings, the question is probed, not answered.
+        attempt = self._run.record_reask(question_id, kind.value)
         # the question is re-offered WITH THE PROBE while no answer is
         # recorded yet (DELIVERED -> REVISED — the WInf-inspired
         # skip-probe re-ask; the audit cause names the kind + attempt):
         self._run.revise_question(
             question_id,
             f"steering: re-ask kind={kind.value} (attempt "
-            f"{counts[kind.value]}) — {trigger}",
+            f"{attempt}) — {trigger}",
         )
         out = self.require_and_reserve_next()
         self._drain_transitions()
@@ -1558,12 +1568,14 @@ class InterviewSupervisor:
             question_id,
             f"steering: skipped ({skip_reason.value}) — {reason}",
         )
-        # the question leaves the in-flight state: its re-ask counters,
-        # item-turn history and last re-ask kind are reset (Phase 3.2).
-        self._reask_counts.pop(question_id, None)
+        # the question leaves the in-flight state: its re-ask counters
+        # and last re-ask kind (in the PERSISTED run state) are reset
+        # (Phase 3.2 / plan §5, open question 7), the item-turn history
+        # (supervisor-operational) here, and the failure counter
+        # restarts.
+        self._run.clear_question_reask_bookkeeping(question_id)
         self._item_turns.pop(question_id, None)
-        self._last_reask_kind.pop(question_id, None)
-        self._consecutive_model_failures = 0
+        self._run.clear_model_failures()
         self._drain_transitions()
         # a skip can COMPLETE the question's group (SKIPPED is a
         # terminal question state for the completion check) — then the
@@ -1619,7 +1631,9 @@ class InterviewSupervisor:
             resume_run()). The choice is determined on the NEXT input
             (the deterministic continue/pause command check).
         """
-        self._consecutive_model_failures += 1
+        # (WInf-inspired) the failure counter is part of the PERSISTED
+        # run state (plan §5, open question 7):
+        failures = self._run.note_model_failure()
         self._emit(
             ModelFailureEvent(
                 run_id=self.run_id,
@@ -1630,21 +1644,22 @@ class InterviewSupervisor:
             )
         )
         threshold = self._steering.pause_after_model_failures
-        if self._consecutive_model_failures >= threshold:
-            # the threshold is reached: the participant now decides.
-            self._failure_choice_pending = True
+        if failures >= threshold:
+            # the threshold is reached: the participant now decides
+            # (the pending choice is persisted with the snapshot — a
+            # crash right after the offer leaves it in the run state).
+            self._run.set_failure_choice_pending(True)
             text = self._steering.failure_choice_text
             reason = (
-                f"technical failure {self._consecutive_model_failures} "
-                f"of {threshold} — the participant chooses (continue / "
-                "pause the run)"
+                f"technical failure {failures} of {threshold} — the "
+                "participant chooses (continue / pause the run)"
             )
         else:
             text = self._steering.technical_failure_text
             reason = (
-                f"technical failure {self._consecutive_model_failures} "
-                f"of {threshold} — the participant is asked to resend "
-                "the answer (no state change, no budget consumed)"
+                f"technical failure {failures} of {threshold} — the "
+                "participant is asked to resend the answer (no state "
+                "change, no budget consumed)"
             )
         return self._deliver_terminal(
             turn_id,
@@ -1654,8 +1669,8 @@ class InterviewSupervisor:
             abort_available=abort_available,
             reason=reason,
             model_failure=True,
-            consecutive_model_failures=self._consecutive_model_failures,
-            failure_choice_pending=self._failure_choice_pending,
+            consecutive_model_failures=failures,
+            failure_choice_pending=self._run.failure_choice_pending,
         )
 
     def _handle_failure_choice(
@@ -1690,8 +1705,10 @@ class InterviewSupervisor:
             if (phrase or "").strip()
         }
         if normalized and normalized in continue_set:
-            self._failure_choice_pending = False
-            self._consecutive_model_failures = 0
+            # the choice is resolved and the counter restarts — both in
+            # the PERSISTED run state (plan §5, open question 7):
+            self._run.set_failure_choice_pending(False)
+            self._run.clear_model_failures()
             return self._deliver_terminal(
                 turn_id,
                 ContentKind.FEEDBACK,
@@ -1703,7 +1720,10 @@ class InterviewSupervisor:
                 ),
             )
         if normalized and normalized in pause_set:
-            self._failure_choice_pending = False
+            # the choice is resolved (the pending flag is cleared in
+            # the persisted run state BEFORE the pause transition —
+            # while the run is still ACTIVE):
+            self._run.set_failure_choice_pending(False)
             self._run.pause_run(
                 "failure choice: the participant pauses the interview"
             )
@@ -1748,8 +1768,10 @@ class InterviewSupervisor:
             "supervisor: the participant resumes the paused interview"
         )
         self._drain_transitions()
-        self._consecutive_model_failures = 0
-        self._failure_choice_pending = False
+        # the failure policy restarts (the counters are part of the
+        # persisted run state — plan §5, open question 7):
+        self._run.clear_model_failures()
+        self._run.set_failure_choice_pending(False)
         question_id = self._run.awaiting_answer()
         if question_id is None:
             raise NavigatorError(
@@ -2058,8 +2080,9 @@ class InterviewSupervisor:
             ) from exc
         self._emit_agent_output(turn, AgentName.DIAGNOSTIKER, assessment)
         # a successful agent call resets the failure count (the same
-        # convention as the answer flow):
-        self._consecutive_model_failures = 0
+        # convention as the answer flow — the counter is part of the
+        # persisted run state):
+        self._run.clear_model_failures()
         decision = self._episode_decision_from_verdict(
             new_declaration.id, assessment
         )

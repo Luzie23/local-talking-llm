@@ -1216,6 +1216,28 @@ class RunState(BaseModel):
     # (the routed continuation target lies outside this definition).
     # Can be taken out, if interview-yaml has full interview and not only snippet.
     out_of_scope: OutOfScopeExit | None = None
+    # (WInf-inspired) the steering / failure-policy bookkeeping (plan §5,
+    # open question 7, DECIDED 2026-11-25 — the plan's step 2.5
+    # bookkeeping is part of the PERSISTED run state, the run's audit
+    # trail, not just supervisor-operational in-memory state):
+    #   * reask_counts — the per-kind re-ask counters of the in-flight
+    #     question (question_id -> {kind wire value: count});
+    #   * last_reask_kind — the wire value of the kind of the LAST
+    #     steering re-ask given for a question (absent for a first-time
+    #     ask; same reset points as the counters);
+    #   * consecutive_model_failures — the consecutive technical (model)
+    #     failure count;
+    #   * failure_choice_pending — the pending continue/pause choice
+    #     after the technical-failure threshold.
+    # They are carried by every snapshot, so a mid-run pause stays
+    # crash-consistent and resumable across a server restart, and the
+    # Phase 5.5 re-sync reads them from the snapshot (not re-derived
+    # from the event log). The defaults are the pristine values, so
+    # snapshots written before the fields were introduced still load.
+    reask_counts: dict[str, dict[str, int]] = Field(default_factory=dict)
+    last_reask_kind: dict[str, str] = Field(default_factory=dict)
+    consecutive_model_failures: int = Field(default=0, ge=0)
+    failure_choice_pending: bool = False
 
     def bumped(self, **updates: Any) -> RunState:
         """

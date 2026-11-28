@@ -285,6 +285,17 @@ class InterviewRun:
         self._episode_criterion_states: dict[str, dict[str, CriterionStatus]] = {}
         # set exactly once via abort_out_of_scope (OFQ-6).
         self._out_of_scope: OutOfScopeExit | None = None
+        # (WInf-inspired, plan §5 open question 7, DECIDED 2026-11-25)
+        # the steering / failure-policy bookkeeping: the per-kind re-ask
+        # counters of the in-flight question, the last steering re-ask
+        # kind, the consecutive technical (model) failure count and the
+        # pending continue/pause choice. They are part of the PERSISTED
+        # run state (snapshot(), the section below) — a mid-run pause
+        # stays crash-consistent and resumable across a server restart.
+        self._reask_counts: dict[str, dict[str, int]] = {}
+        self._last_reask_kind: dict[str, str] = {}
+        self._consecutive_model_failures = 0
+        self._failure_choice_pending = False
         self._seed_episodes()
 
     # ------------------------------------------------------------------
@@ -812,6 +823,126 @@ class InterviewRun:
         return self.readings(episode_id).get(name)
 
     # ------------------------------------------------------------------
+    # (WInf-inspired) the steering / failure-policy bookkeeping —
+    # part of the PERSISTED run state (plan §5, open question 7,
+    # DECIDED 2026-11-25): the per-kind re-ask counters of the
+    # in-flight question, the last steering re-ask kind, the
+    # consecutive technical (model) failure count and the pending
+    # continue/pause choice. Like the value readings, mutating them is
+    # a STORE operation (there is no steering subject in the audit
+    # vocabulary, no transition-table move): the policies' AUDIT TRAIL
+    # is complete in the event stream regardless (the model_failure
+    # events with agent + detail, the revise/skip transition causes
+    # carrying the kind + attempt number, the ACTIVE <-> PAUSED
+    # transitions, the pre-approved-text deliveries). They are carried
+    # by every snapshot, so a mid-run pause stays crash-consistent and
+    # resumable across a server restart (the Phase 5.5 re-sync reads
+    # them from the snapshot — not re-derived from the event log).
+    # ------------------------------------------------------------------
+
+    @property
+    def reask_counts(self) -> dict[str, dict[str, int]]:
+        """
+        A copy of the per-kind re-ask counters (question_id ->
+        {kind wire value: count}).
+        """
+        return {qid: dict(counts) for qid, counts in self._reask_counts.items()}
+
+    def reask_counts_for(self, question_id: str) -> dict[str, int]:
+        """
+        A copy of ONE question's per-kind re-ask counters ({} while the
+        question was never re-asked).
+        """
+        self._known_question(question_id)
+        return dict(self._reask_counts.get(question_id, {}))
+
+    def last_reask_kind(self, question_id: str) -> str | None:
+        """
+        The wire value of the kind of the LAST steering re-ask given
+        for the question (None for a first-time ask).
+        """
+        self._known_question(question_id)
+        return self._last_reask_kind.get(question_id)
+
+    def record_reask(self, question_id: str, kind: str) -> int:
+        """
+        (WInf-inspired) count ONE steering re-ask of `kind` (a
+        ReaskKind wire value) for the question: the per-kind counter is
+        incremented and the kind is recorded as the question's LAST
+        re-ask kind (the Diagnostiker's next evaluation sees the kind
+        + the attempts, not the raw history). The question must be
+        in-flight (DELIVERED or REVISED — awaiting its answer) and the
+        run ACTIVE. Returns the kind's new attempt number (the
+        "attempt N" of the audit causes).
+        """
+        self._require_active()
+        self._known_question(question_id)
+        state = self._question_states[question_id]
+        if state not in (QuestionState.DELIVERED, QuestionState.REVISED):
+            raise IllegalTransitionError(
+                SubjectKind.QUESTION,
+                question_id,
+                state.value,
+                "DELIVERED/REVISED",
+                f"the question is {state.value} — a steering re-ask is "
+                "only possible while it is awaiting its answer",
+            )
+        counts = self._reask_counts.setdefault(question_id, {})
+        counts[kind] = counts.get(kind, 0) + 1
+        self._last_reask_kind[question_id] = kind
+        return counts[kind]
+
+    def clear_question_reask_bookkeeping(self, question_id: str) -> None:
+        """
+        (WInf-inspired) reset ONE question's re-ask counters and last
+        re-ask kind — called when the question LEAVES the in-flight
+        state (close / skip / a new episode re-entry). A no-op for a
+        question that was never re-asked.
+        """
+        self._require_active()
+        self._known_question(question_id)
+        self._reask_counts.pop(question_id, None)
+        self._last_reask_kind.pop(question_id, None)
+
+    @property
+    def consecutive_model_failures(self) -> int:
+        """(WInf-inspired) the current consecutive technical-failure count."""
+        return self._consecutive_model_failures
+
+    def note_model_failure(self) -> int:
+        """
+        (WInf-inspired) count ONE consecutive technical (model)
+        failure (the agent call failed technically — never a
+        participant action). Returns the new consecutive count (the
+        threshold comparison happens in the Supervisor).
+        """
+        self._require_active()
+        self._consecutive_model_failures += 1
+        return self._consecutive_model_failures
+
+    def clear_model_failures(self) -> None:
+        """
+        (WInf-inspired) restart the consecutive technical-failure count
+        (a successful agent call / the 'continue' choice / a resume).
+        """
+        self._require_active()
+        self._consecutive_model_failures = 0
+
+    @property
+    def failure_choice_pending(self) -> bool:
+        """
+        (WInf-inspired) True while the participant must still answer
+        the continue/pause choice offered after the technical-failure
+        threshold (the next input is the deterministic choice check).
+        """
+        return self._failure_choice_pending
+
+    def set_failure_choice_pending(self, pending: bool) -> None:
+        """(WInf-inspired) arm / clear the pending continue/pause choice."""
+        self._require_active()
+        self._failure_choice_pending = pending
+
+    # ------------------------------------------------------------------
     # criterion transitions (four-valued logic)
     # ------------------------------------------------------------------
 
@@ -1110,4 +1241,15 @@ class InterviewRun:
             episodes=dict(self._episodes),
             active_episode=self._active_episode,
             out_of_scope=self._out_of_scope,
+            # (WInf-inspired, plan §5 open question 7) the steering /
+            # failure-policy bookkeeping — persisted with the snapshot
+            # (a mid-run pause stays crash-consistent and resumable
+            # across a server restart):
+            reask_counts={
+                qid: dict(counts)
+                for qid, counts in self._reask_counts.items()
+            },
+            last_reask_kind=dict(self._last_reask_kind),
+            consecutive_model_failures=self._consecutive_model_failures,
+            failure_choice_pending=self._failure_choice_pending,
         )
