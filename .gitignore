@@ -177,3 +177,15 @@ cython_debug/
 # EMSAG: 02.11.2026
 # Prevent committing local database credentials.
 .env
+
+# Local V13 configuration and generated files.
+.env.*
+!.env.example
+.venv-mac/
+.runtime/
+*.db
+*.sqlite
+*.sqlite3
+recordings/
+audio/
+logs/
