@@ -1,0 +1,59 @@
+
+{
+  "profile_id": "P1",
+  "clinical_profile": "Bipolar-spectrum presentation",
+  "interaction_style": "Cooperative",
+  "patient": {
+    "age": 28,
+    "gender": "female",
+    "language": "German",
+    "background": "Works in an office and lives alone."
+  },
+  "presenting_context": "The patient has experienced periods of unusually elevated energy and periods of low mood. She is willing to discuss her experiences but does not initially volunteer every detail.",
+  "timeline": {
+    "elevated_episode": {
+      "approximate_onset": "Eight months ago",
+      "duration": "Six consecutive days",
+      "mood": "Unusually cheerful, confident and occasionally irritable",
+      "energy": "Clearly increased",
+      "sleep": "Slept approximately three to four hours per night and did not feel tired during the day",
+      "speech": "Talked noticeably more and faster than usual",
+      "thoughts": "Thoughts moved quickly and she found it difficult to slow down",
+      "activity": "Started several work and personal projects simultaneously",
+      "risk_behavior": "Spent considerably more money than usual on unnecessary purchases",
+      "observable_change": "A close friend and a colleague commented that she seemed unusually energetic and different from her normal self",
+      "functional_impact": "Had difficulty concentrating on routine work and experienced tension with a colleague",
+      "psychotic_symptoms": false,
+      "hospitalization": false
+    },
+    "low_mood_period": {
+      "approximate_onset": "Several months after the elevated period",
+      "duration": "Approximately three weeks",
+      "mood": "Felt sad and emotionally empty on most days",
+      "interest": "Lost interest in meeting friends and activities she usually enjoyed",
+      "energy": "Felt tired and unmotivated",
+      "sleep": "Slept longer than usual but still felt tired",
+      "self_view": "Sometimes felt guilty about not getting things done",
+      "functional_impact": "Struggled to complete everyday tasks and reduced social activities"
+    }
+  },
+  "negative_findings": {
+    "substance_related": "No known connection between the elevated period and recreational drugs",
+    "psychotic_symptoms": false,
+    "psychiatric_hospitalization": false,
+    "current_elevated_mood": false
+  },
+  "uncertain_information": [
+    "Cannot remember the exact dates of the elevated period",
+    "Cannot say exactly how much money was spent",
+    "Does not remember whether every night involved exactly three or four hours of sleep"
+  ],
+  "disclosure_rules": {
+    "initial_disclosure": "Only mention that mood and energy have sometimes been different from usual.",
+    "elevated_episode": "Reveal the duration, reduced need for sleep and increased energy when asked relevant questions.",
+    "observable_change": "Mention the friend's and colleague's observations when asked whether others noticed a change.",
+    "functional_impact": "Explain the work difficulties and interpersonal tension when asked about consequences.",
+    "low_mood_period": "Reveal depressive symptoms when the interviewer asks about low mood, sadness or loss of interest.",
+    "uncertainty": "Never invent exact dates or numerical details that are not specified."
+  }
+}

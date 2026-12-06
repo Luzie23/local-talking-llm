@@ -1,0 +1,1256 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Klinisches Interview</title>
+
+<!-- Schriften: Newsreader (serif, warm) für die Fragen, Instrument Sans für die UI -->
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Newsreader:opsz,wght@6..72,400;6..72,500&family=Instrument+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+
+<!-- Design -->
+<link rel="stylesheet" href="style.css">
+
+<!-- INHALTE: kommt aus der separaten Datei. Dein System ersetzt sie später. -->
+<script src="conversation.js"></script>
+</head>
+<body>
+
+<!-- =========================================================================
+     GRUNDGERÜST DES FENSTERS
+     Beide Modalitäts-Panels (Text & Sprache) sind vorhanden; das Skript
+     unten zeigt je nach Einstellung nur EINES an.
+     ========================================================================= -->
+<div class="deskwin">
+
+  <!-- START-OVERLAY: sichtbar bis "Interview starten" geklickt wird.
+       Inhalte (Titel, Text, Checkliste) kommen aus conversation.js. -->
+  <div class="startov" id="startov">
+    <div class="startbox">
+      <div class="starttitle" id="startTitle">Bereit fürs Interview?</div>
+      <div class="startsub" id="startSub"></div>
+      <ul class="startlist" id="startList"></ul>
+
+  <!-- Teilnehmeridentifikation -->
+  <div class="participant-code">
+    <label for="participantCode">Teilnehmerkennung</label>
+
+    <p>
+      Falls Sie bereits einen Teilnahmecode erhalten haben,
+      geben Sie ihn bitte hier ein.
+    </p>
+
+    <input
+      type="text"
+      id="participantCode"
+      name="participant_code"
+      placeholder="Teilnahmecode eingeben (optional)"
+      autocomplete="off"
+      maxlength="100"
+    />
+
+    <p>
+      Noch keinen Code? Sie können auch ohne Code fortfahren.
+    </p>
+  </div>
+
+  <!-- Freiwillige Einwilligung zur historischen Datennutzung -->
+  <div class="historical-consent">
+    <label>
+      <input
+        type="checkbox"
+        id="historicalConsent"
+        name="historical_retrieval_consent"
+      />
+      Ich willige ein, dass Informationen aus meinen früheren
+      Interviews zur Unterstützung dieses Interviews verwendet
+      werden dürfen.
+    </label>
+
+    <p>
+      Diese Einwilligung ist freiwillig und kann für dieses
+      Interview ausgelassen werden.
+    </p>
+  </div>
+
+  <!-- Forschungseinwilligung -->
+  <div class="research-consent">
+    <label>
+      <input
+        type="checkbox"
+        id="researchConsent"
+        name="research_consent"
+      />
+      Ich willige freiwillig in die Teilnahme an dieser Forschungsstudie
+      und die Verarbeitung meiner Interviewdaten zu Forschungszwecken ein.
+    </label>
+  </div>
+
+  <!-- Separate Einwilligung zur Audioverarbeitung -->
+  <div class="audio-consent" id="audioConsentContainer">
+    <label>
+      <input
+        type="checkbox"
+        id="audioConsent"
+        name="audio_consent"
+      />
+      Ich willige ein, dass meine Audioaufnahmen im Rahmen dieser Studie
+      verarbeitet werden dürfen.
+    </label>
+  </div>
+
+  <!-- Anzeige des neu generierten Teilnahmecodes -->
+  <div class="generated-participant-code hidden" id="generatedParticipantCode">
+    <p>Ihre Teilnehmerkennung</p>
+    <strong id="generatedCodeValue"></strong>
+
+    <p>
+      Bitte bewahren Sie diesen Code auf. Sie benötigen ihn,
+      wenn Sie später an einem weiteren Interview teilnehmen möchten.
+    </p>
+
+    <button type="button" id="copyParticipantCode">
+      Code kopieren
+    </button>
+  </div>
+
+      <div class="starttest">
+        <div class="testcol">
+          <button class="testbtn" id="testSoundBtn" type="button">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5 6 9H2v6h4l5 4V5Z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M18.5 5.5a9 9 0 0 1 0 13"/></svg>
+            <span>Testton abspielen</span>
+          </button>
+          <!-- Dieselbe Bauweise wie im echten Interview: Symbol + Balken
+               nebeneinander, grau in Ruhe, grün nach ECHTER Lautstärke des
+               Testtons (eigener AnalyserNode), keine vorgetäuschte Animation. -->
+          <div class="testviz">
+            <svg class="tvicon" id="testSpeakerIcon" viewBox="0 0 24 24" width="24" height="24"
+                 fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M11 5 6 9H2v6h4l5 4V5Z" fill="currentColor" stroke="none"/>
+            </svg>
+            <div class="vbars" id="testSoundBars"><i></i><i></i><i></i><i></i></div>
+          </div>
+        </div>
+        <div class="testcol">
+          <button class="testbtn" id="testMicBtn" type="button">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0"/><path d="M12 17v4"/></svg>
+            <span>Mikrofon testen</span>
+          </button>
+          <div class="testviz">
+            <svg class="tvicon" id="testMicIcon" viewBox="0 0 24 24" width="24" height="24"
+                 fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0"/><path d="M12 17v4"/>
+            </svg>
+            <div class="vbars" id="micLevelMeter"><i></i><i></i><i></i><i></i></div>
+          </div>
+          <div class="mictesttranscript" id="micTestTranscript"></div>
+        </div>
+      </div>
+
+      <button class="startbtn" id="startBtn" disabled>Bereitet sich vor – einen Moment bitte …</button>
+    </div>
+  </div>
+
+  <!-- Rückfrage vor dem freiwilligen Abbruch. Inhalt bleibt bewusst
+       einsehbar dahinter (Hintergrund nur unscharf, nicht ganz verdeckt),
+       damit klar ist: man ist noch mitten im Interview. -->
+  <div class="confirmov hidden" id="confirmov">
+    <div class="confirmbox">
+      <div class="confirmtitle" id="confirmTitle"></div>
+      <div class="confirmtext" id="confirmText"></div>
+      <div class="confirmbtns">
+        <button class="confirmcancel" id="confirmCancelBtn" type="button"></button>
+        <button class="confirmconfirm" id="confirmConfirmBtn" type="button"></button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Dreistufiger Exit-Flow (Unterstützung / optionale Begründung /
+       Studienentscheid) — Inhalt wird komplett per JS befüllt, siehe
+       renderExitFlow() weiter unten. -->
+  <div class="exitov hidden" id="exitov">
+    <div class="exitbox">
+      <div class="exitstepper" id="exitStepper"></div>
+      <div class="exitcontent" id="exitContent"></div>
+    </div>
+  </div>
+
+  <div class="deskbody">
+
+    <!-- LINKS: Embodiment-Bühne (feste Größe). Inhalt füllt das Skript ein. -->
+    <div class="stage">
+      <div class="slot" id="slot"></div>
+      <div class="slotmeta">
+        <div class="slotname" id="clinicianName">—</div>
+        <div class="slotrole" id="clinicianRole">—</div>
+      </div>
+    </div>
+
+    <!-- RECHTS: Konversation. Der Chat wird in BEIDEN Modalitäten gezeigt.
+         Unten je nach Modalität die passende Leiste. -->
+    <div class="convo">
+      <!-- Freiwilliger Abbruch, jederzeit, dieselbe Stelle in beiden
+           Modalitäten. Öffnet nur die Rückfrage — window.onAbortIntent()
+           feuert schon hier, noch vor jeder Bestätigung. -->
+      <div class="convohd" id="convohd">
+        <button class="abortbtn" id="abortBtn" type="button">Interview vorzeitig beenden</button>
+      </div>
+
+      <!-- Sicherheits-Hinweis: bewusste, gezielte Ausnahme vom "kein Text
+           live"-Prinzip der Sprach-Modalität — Sicherheit geht hier vor
+           Bedingungsreinheit. Erscheint in BEIDEN Modalitäten gleich, blockt
+           nichts, das Gespräch läuft normal weiter. Siehe renderSafetyBanner()
+           weiter unten und cfg.safety/cfg.exit.supportResources in
+           conversation.js. -->
+      <div class="safetybanner hidden" id="safetyBanner">
+        <div class="safetybannertitle" id="safetyBannerTitle"></div>
+        <div class="safetybannertext" id="safetyBannerText"></div>
+        <ul class="safetybannerresources" id="safetyBannerResources"></ul>
+        <button class="safetybannerdismiss" id="safetyBannerDismiss" type="button"></button>
+      </div>
+
+      <div class="chat" id="chat"><!-- Sprechblasen werden eingefügt --></div>
+
+      <!-- Leiste A: TEXT-Modalität -->
+      <div class="inputbar" id="inputbar">
+        <input class="field" type="text" placeholder="Ihre Antwort eingeben …">
+        <button class="send" aria-label="Senden">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 2 11 13"/><path d="M22 2 15 22l-4-9-9-4Z"/></svg>
+        </button>
+      </div>
+
+      <!-- Leiste B: SPRACH-Modalität — Mikro per KLICK umschalten (kein Halten) -->
+      <div class="micbar" id="micbar" style="display:none">
+        <button class="mictoggle" id="micBtn">
+          <span class="miccircle">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0"/><path d="M12 17v4"/></svg>
+          </span>
+          <span id="micLabel">Zum Sprechen klicken</span>
+        </button>
+      </div>
+
+      <!-- Leiste C: Interview fertig (beide Modalitäten) — ersetzt die
+           Antwort-Bedienung, sobald der Leitfaden komplett durchlaufen ist.
+           Chat/Gesprächszustand bleibt sichtbar (inkl. Abschlussnachricht);
+           erst ein Klick hier führt zur eigentlichen Exit-Seite. -->
+      <div class="endbar" id="endbar" style="display:none">
+        <button class="endbtn" id="endInterviewBtn" type="button">Interview beenden</button>
+      </div>
+
+      <!-- Fußzeile: Verlauf (beide Modalitäten) + Frage wiederholen (nur
+           Sprache). visibility:hidden statt display:none, damit die Zeile
+           von Anfang an ihren Platz behält und das Layout nicht springt,
+           sobald die Buttons erscheinen. -->
+      <div class="convofoot" id="convofoot">
+        <button class="footbtn disabled" id="histBtn" type="button" disabled>
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 3"/></svg>
+          <span id="histBtnLabel">Verlauf ansehen</span>
+        </button>
+        <button class="footbtn" id="replayBtn" type="button" style="visibility:hidden">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/></svg>
+          <span>Frage wiederholen</span>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- FORSCHER-OVERLAY: mit  Cmd/Strg + Shift + R  ein-/ausblenden -->
+  <div class="ovpanel hidden" id="overlay">
+    <div class="ovhd"><span class="ovtitle">Forscher</span><span class="ovkbd">⌘/Strg ⇧ R</span></div>
+
+    <!-- FAKTOR 1: Embodiment -->
+    <div class="ovgroup">
+      <div class="ovglabel">Embodiment</div>
+      <div class="seg" id="embSeg">
+        <button class="segbtn" data-emb="logo">Logo</button>
+        <button class="segbtn" data-emb="picture">Bild</button>
+        <button class="segbtn" data-emb="video">Video</button>
+        <button class="segbtn" data-emb="avatar">Avatar</button>
+      </div>
+    </div>
+
+    <!-- FAKTOR 2: Modalität -->
+    <div class="ovgroup">
+      <div class="ovglabel">Modalität</div>
+      <div class="tog" id="modTog">
+        <button class="togbtn" data-mod="text">Text</button>
+        <button class="togbtn" data-mod="speech">Sprache</button>
+      </div>
+    </div>
+
+    <!-- Transkript-Log (nur für Forschende) -->
+    <div class="ovgroup">
+      <div class="ovglabel">Transkript-Log</div>
+      <div class="log" id="log"></div>
+    </div>
+  </div>
+</div>
+
+<!-- =========================================================================
+     RENDER-LOGIK
+     Liest window.CONVERSATION (aus conversation.js). Fehlt die Datei, wird der
+     eingebaute Beispieltext genutzt, damit das Layout testbar bleibt.
+     >>> Als Forscher musst du hier normalerweise NICHTS ändern – Inhalte und
+         Bedingungen steuerst du über conversation.js bzw. das Overlay. <<<
+     ========================================================================= -->
+<script>
+(function () {
+  "use strict";
+
+  /* --- Not-Beispieltext, falls conversation.js fehlt -------------------- */
+  const FALLBACK = {
+    clinicianName: "Dr. Maren Vos",
+    clinicianRole: "Klinisches Interview · Aufnahme",
+    embodiment: "picture", pictureSrc: "", videoSrc: "", logoSrc: "",
+    modality: "text",
+    clinicianTyping: true,
+    clinicianSpeaking: false, userRecording: false, liveTranscript: "", spokenChars: null,
+    startTitle: "Bereit fürs Interview?",
+    startSubtitle: "Bitte prüfen Sie kurz, ob die folgenden Voraussetzungen erfüllt sind.",
+    startButton: "Interview starten",
+    startLoadingLabel: "Bereitet sich vor – einen Moment bitte …",
+    startChecklist: [
+      "Sie sitzen in einer ruhigen Umgebung und werden nicht gestört.",
+      "Ton und Mikrofon Ihres Geräts funktionieren.",
+    ],
+    pendingOpeningMessage: "Danke, dass Sie sich heute Zeit nehmen. Wie würden Sie Ihre Stimmung in den letzten zwei Wochen beschreiben?",
+    messages: [
+      { role: "user",      text: "Ehrlich gesagt ziemlich flach." },
+      { role: "clinician", text: "Das klingt belastend. Ist das die meiste Zeit des Tages da?" }
+    ]
+  };
+
+  const cfg = window.CONVERSATION || FALLBACK;
+  if (!window.CONVERSATION) {
+    window.CONVERSATION = cfg;
+  }
+
+  /* --- Baut den Inhalt des Embodiment-Kastens je Bedingung -------------- */
+  function embodimentHTML() {
+    switch (cfg.embodiment) {
+      case "logo":
+        return cfg.logoSrc
+          ? '<img class="fill embimg" src="' + cfg.logoSrc + '" alt="Logo">'
+          : '<div class="logofill"><div class="logoglyph"></div></div>';
+      case "avatar":
+        return '<div class="avatarfill"><div class="avhead"></div><div class="avbody"></div></div>';
+      case "picture":
+        return cfg.pictureSrc
+          ? '<img class="fill embimg" src="' + cfg.pictureSrc + '" alt="Klinikerin">'
+          : '<div class="ph"><span class="phlabel">Portrait</span></div>';
+      case "video":
+        var v = cfg.videoSrc
+          ? '<video class="fill embimg" src="' + cfg.videoSrc + '" autoplay muted loop playsinline></video>'
+          : '<div class="ph"><span class="phlabel">Video</span></div>';
+        return v +
+          '<div class="livebadge"><span class="livedot"></span>LIVE</div>' +
+          '<div class="wave">' +
+            '<span class="wbar" style="height:8px"></span><span class="wbar" style="height:18px;animation-delay:.1s"></span>' +
+            '<span class="wbar" style="height:12px;animation-delay:.2s"></span><span class="wbar" style="height:22px;animation-delay:.15s"></span>' +
+            '<span class="wbar" style="height:9px;animation-delay:.05s"></span></div>';
+      default:
+        return '<div class="ph"><span class="phlabel">?</span></div>';
+    }
+  }
+
+  /* --- Zeichnet die gesamte Oberfläche neu ------------------------------ */
+  function render() {
+    // Kopf
+    document.getElementById("clinicianName").textContent = cfg.clinicianName;
+    document.getElementById("clinicianRole").textContent = cfg.clinicianRole;
+    document.title =
+      "Klinisches Interview · " + (cfg.modality === "speech" ? "Sprache" : "Text");
+
+    // Embodiment
+    document.getElementById("slot").innerHTML = embodimentHTML();
+
+    // Modalität: passende Bodenleiste zeigen. Ausgeblendet, während der
+    // Verlauf oder die Exit-Seite offen ist — bis dahin bleibt der
+    // Chat/Zustand sichtbar (inkl. Abschlussnachricht), nur die Bedienleiste
+    // wechselt auf "Interview beenden" statt Antworten.
+    const isSpeech = cfg.modality === "speech";
+    const audioConsentContainer = document.getElementById("audioConsentContainer");
+    if (audioConsentContainer) {
+      audioConsentContainer.style.display = isSpeech ? "block" : "none";
+    }
+    const hideControls = cfg.historyOpen || cfg.exitOpen;
+    document.getElementById("inputbar").style.display = (!hideControls && !isSpeech && !cfg.interviewFinished) ? "flex" : "none";
+    document.getElementById("micbar").style.display   = (!hideControls && isSpeech && !cfg.interviewFinished) ? "flex" : "none";
+    document.getElementById("endbar").style.display    = (!hideControls && cfg.interviewFinished) ? "flex" : "none";
+
+    const chat = document.getElementById("chat");
+    if (cfg.historyOpen) {
+      renderHistory(chat);
+    } else if (isSpeech) {
+      renderSpeech(chat);
+    } else {
+      renderText(chat);
+    }
+
+    // Fußzeile: Verlauf (beide Modalitäten, erst nach der ersten
+    // abgeschlossenen Runde) + Frage wiederholen (nur Sprache, erst sobald
+    // es überhaupt etwas Gesprochenes zum Wiederholen gibt). Bleibt IMMER
+    // im normalen Fluss sichtbar (kein Overlay legt sich darüber) — sonst
+    // wäre der Zurück-Button aus dem Verlauf nicht mehr erreichbar.
+    const replayBtn = document.getElementById("replayBtn");
+    const turnInProgress = cfg.clinicianTyping || cfg.processingResponse || cfg.clinicianSpeaking || cfg.userRecording;
+    if (replayBtn) {
+      const canReplay = isSpeech && !cfg.historyOpen &&
+        (typeof window.hasReplayableQuestion === "function" && window.hasReplayableQuestion());
+      replayBtn.style.visibility = canReplay ? "visible" : "hidden";
+      replayBtn.disabled = turnInProgress;
+      replayBtn.classList.toggle("disabled", turnInProgress);
+    }
+    const histBtn = document.getElementById("histBtn");
+    if (histBtn) {
+      // Immer sichtbar (nicht erst nach der ersten Runde) — aber gesperrt,
+      // bis es überhaupt etwas zu zeigen gibt (turnDone) UND während eine
+      // Aufnahme/Verarbeitung/Ausgabe läuft. Sonst könnte man mitten in der
+      // eigenen Antwort in den Verlauf wechseln — beim Zurückkommen würde
+      // dann eine halbfertige Aufnahme ans LLM geschickt.
+      const histDisabled = !cfg.turnDone || (turnInProgress && !cfg.historyOpen);
+      histBtn.disabled = histDisabled;
+      histBtn.classList.toggle("disabled", histDisabled);
+      document.getElementById("histBtnLabel").textContent = cfg.historyOpen ? "Zurück zum Interview" : "Verlauf ansehen";
+    }
+
+    // Transkript-Log (immer – auch in der Sprach-Bedingung, nur für Forschende)
+    const log = document.getElementById("log");
+    log.innerHTML = cfg.messages.map(function (m) {
+      const who = m.role === "user" ? "P01" : "LLM";
+      return '<div class="logrow"><b>' + who + '</b> ' + m.text + '</div>';
+    }).join("");
+
+    // Freiwilliger Abbruch: jederzeit während des aktiven Interviews, aber
+    // nicht mehr nötig/sinnvoll, sobald der Leitfaden fertig ist (dann
+    // übernimmt .endbar denselben Exit-Flow) oder eines der Overlays offen ist.
+    const convohd = document.getElementById("convohd");
+    if (convohd) {
+      const showAbort = !cfg.historyOpen && !cfg.interviewFinished && !cfg.exitOpen && !cfg.confirmOpen;
+      convohd.style.display = showAbort ? "flex" : "none";
+    }
+
+    renderConfirmOverlay();
+    renderExitFlow();
+    renderSafetyBanner();
+
+    // aktive Buttons im Overlay markieren
+    document.querySelectorAll("#embSeg .segbtn").forEach(function (btn) {
+      btn.classList.toggle("on", btn.dataset.emb === cfg.embodiment);
+    });
+    document.querySelectorAll("#modTog .togbtn").forEach(function (btn) {
+      btn.classList.toggle("on", btn.dataset.mod === cfg.modality);
+    });
+  }
+
+  /* --- Text-Modalität: normale Chat-Blasen ------------------------------- */
+  function renderText(chat) {
+    chat.innerHTML = "";
+    cfg.messages.forEach(function (m) {
+      const b = document.createElement("div");
+      b.className = m.role === "user" ? "ba" : "bq";
+      b.textContent = m.text;
+      chat.appendChild(b);
+    });
+    if (cfg.clinicianTyping) {
+      chat.insertAdjacentHTML("beforeend",
+        '<div class="typing" role="status" aria-label="Antwort wird vorbereitet"><span class="dot"></span><span class="dot"></span><span class="dot"></span></div>');
+    }
+    chat.scrollTop = chat.scrollHeight;
+  }
+
+  /* --- Verlauf: reine Text-Rückschau, auch in der Sprach-Bedingung -------
+     Rendert INS #chat hinein (nicht als eigenes Overlay darüber) — sonst
+     würde die Verlauf-Fläche die Fußzeile mit dem Zurück-Button gleich mit
+     verdecken, und man käme nicht mehr heraus. Wiederverwendet dieselben
+     Blasen-Klassen wie die Text-Modalität, damit es nicht wie eine
+     komplett andere Ansicht wirkt. */
+  function renderHistory(chat) {
+    chat.innerHTML = "";
+    const msgs = (typeof window.historyMessages === "function") ? window.historyMessages() : cfg.messages;
+    msgs.forEach(function (m) {
+      const b = document.createElement("div");
+      b.className = m.role === "user" ? "ba" : "bq";
+      b.textContent = m.text;
+      chat.appendChild(b);
+    });
+    chat.scrollTop = chat.scrollHeight;
+  }
+
+  /* --- Sicherheits-Hinweis: ruhig, nicht blockierend, in BEIDEN Modalitäten
+     gleich. Nutzt dieselben Kontakte wie der Abbruch-Flow
+     (cfg.exit.supportResources), damit Hilfsangebote nicht doppelt gepflegt
+     werden müssen. Bleibt sichtbar, bis aktiv geschlossen — ein neuer
+     Treffer in einer späteren Antwort blendet ihn unabhängig davon wieder
+     ein (siehe dismissSafetyHint() in conversation.js). */
+  function renderSafetyBanner() {
+    const banner = document.getElementById("safetyBanner");
+    if (!banner) return;
+    banner.classList.toggle("hidden", !cfg.safetyHintVisible);
+    if (!cfg.safetyHintVisible) return;
+
+    const safety = cfg.safety || {};
+    document.getElementById("safetyBannerTitle").textContent = safety.bannerTitle || "";
+    document.getElementById("safetyBannerText").textContent = safety.bannerText || "";
+
+    const list = document.getElementById("safetyBannerResources");
+    const resources = (cfg.exit && cfg.exit.supportResources) || [];
+    list.innerHTML = resources.map(function () {
+      return "<li><strong></strong><span></span></li>";
+    }).join("");
+    list.querySelectorAll("li").forEach(function (li, i) {
+      li.querySelector("strong").textContent = resources[i].name;
+      li.querySelector("span").textContent = resources[i].detail;
+    });
+
+    document.getElementById("safetyBannerDismiss").textContent = safety.dismissLabel || "Verstanden";
+  }
+
+  /* --- Rückfrage vor dem freiwilligen Abbruch ------------------------------ */
+  function renderConfirmOverlay() {
+    const ov = document.getElementById("confirmov");
+    if (!ov) return;
+    ov.classList.toggle("hidden", !cfg.confirmOpen);
+    if (!cfg.confirmOpen) return;
+    document.getElementById("confirmTitle").textContent = cfg.exit.confirmTitle || "";
+    document.getElementById("confirmText").textContent = cfg.exit.confirmText || "";
+    document.getElementById("confirmCancelBtn").textContent = cfg.exit.confirmCancel || "Zurück zum Interview";
+    document.getElementById("confirmConfirmBtn").textContent = cfg.exit.confirmConfirm || "Interview vorzeitig beenden";
+  }
+
+  /* --- Exit-Seite: Schritte, DANN die finale Bestätigung -------------------
+     Eine einzige, echte Seite ohne Rückweg — anders als die Rückfrage kein
+     Overlay über dem Interview. Zeigt zuerst den aktiven Schritt-Ablauf
+     (Unterstützung, ggf. Begründung, ggf. Studienentscheid — siehe
+     activeExitSteps() in conversation.js), und sobald tatsächlich
+     abgeschlossen wurde (cfg.interviewEnded), auf DERSELBEN Seite die
+     finale Bestätigung — nie zurück zu einer Chat-/Zustandsansicht, die das
+     Interview wieder sichtbar machen würde. Inhalt wird bei jedem Aufruf
+     neu aufgebaut; Texte per textContent, nicht per HTML-Konkatenation,
+     damit kein Fremdinhalt aus conversation.js als Markup interpretiert wird. */
+  function renderExitFlow() {
+    const ov = document.getElementById("exitov");
+    if (!ov) return;
+    ov.classList.toggle("hidden", !cfg.exitOpen);
+    if (!cfg.exitOpen) return;
+
+    const content = document.getElementById("exitContent");
+    const ex = cfg.exit;
+
+    if (cfg.interviewEnded) {
+      document.getElementById("exitStepper").textContent = "";
+      const isWithdraw = cfg.exitFinalChoice === "withdraw";
+      content.innerHTML = '<div class="exittitle"></div><div class="exittext"></div>';
+      content.querySelector(".exittitle").textContent =
+        isWithdraw ? (ex.finalWithdrawTitle || "Studie beendet") : (ex.finalThanksTitle || "Vielen Dank!");
+      content.querySelector(".exittext").textContent =
+        isWithdraw ? (ex.finalWithdrawText || "") : (ex.finalThanksText || "");
+      return;
+    }
+
+    const steps = window.activeExitSteps ? window.activeExitSteps() : [1];
+    const step = window.currentExitStep ? window.currentExitStep() : steps[0];
+    const stepPosition = steps.indexOf(step) + 1;
+    document.getElementById("exitStepper").textContent = "Schritt " + stepPosition + " von " + steps.length;
+
+    if (step === 1) {
+      content.innerHTML =
+        '<div class="exittitle"></div>' +
+        '<div class="exittext"></div>' +
+        '<ul class="exitresources"></ul>' +
+        '<button class="exitnext" id="exitStep1Next" type="button"></button>';
+      content.querySelector(".exittitle").textContent = ex.supportTitle || "";
+      content.querySelector(".exittext").textContent = ex.supportText || "";
+      const list = content.querySelector(".exitresources");
+      (ex.supportResources || []).forEach(function (r) {
+        const li = document.createElement("li");
+        const name = document.createElement("strong");
+        name.textContent = r.name;
+        const detail = document.createElement("span");
+        detail.textContent = r.detail;
+        li.appendChild(name);
+        li.appendChild(detail);
+        list.appendChild(li);
+      });
+      const nextBtn = content.querySelector("#exitStep1Next");
+      nextBtn.textContent = ex.supportNext || "Weiter";
+      nextBtn.addEventListener("click", function () {
+        if (typeof window.advanceExitStep === "function") window.advanceExitStep();
+      });
+    } else if (step === 2) {
+      content.innerHTML =
+        '<div class="exittitle"></div>' +
+        '<div class="exittext"></div>' +
+        '<textarea class="exitreason" id="exitReasonInput" rows="4"></textarea>' +
+        '<div class="exitbtnrow">' +
+          '<button class="exitskip" id="exitSkipBtn" type="button"></button>' +
+          '<button class="exitnext" id="exitStep2Next" type="button"></button>' +
+        '</div>';
+      content.querySelector(".exittitle").textContent = ex.reasonTitle || "";
+      content.querySelector(".exittext").textContent = ex.reasonText || "";
+      const textarea = content.querySelector("#exitReasonInput");
+      textarea.placeholder = ex.reasonPlaceholder || "";
+      textarea.value = cfg.exitReason || "";
+      const skipBtn = content.querySelector("#exitSkipBtn");
+      skipBtn.textContent = ex.reasonSkip || "Überspringen";
+      skipBtn.addEventListener("click", function () {
+        if (typeof window.skipExitReason === "function") window.skipExitReason();
+      });
+      const nextBtn = content.querySelector("#exitStep2Next");
+      nextBtn.textContent = ex.reasonNext || "Weiter";
+      nextBtn.addEventListener("click", function () {
+        if (typeof window.submitExitReason === "function") window.submitExitReason(textarea.value);
+      });
+    } else {
+      content.innerHTML =
+        '<div class="exittitle"></div>' +
+        '<div class="exittext"></div>' +
+        '<button class="exitchoice" id="exitContinueBtn" type="button">' +
+          '<span class="exitchoicelabel"></span><span class="exitchoicedesc"></span>' +
+        '</button>' +
+        '<button class="exitchoice" id="exitWithdrawBtn" type="button">' +
+          '<span class="exitchoicelabel"></span><span class="exitchoicedesc"></span>' +
+        '</button>' +
+        '<div class="exitdeletionnote"></div>';
+      content.querySelector(".exittitle").textContent = ex.decisionTitle || "";
+      content.querySelector(".exittext").textContent = ex.decisionText || "";
+      const continueBtn = content.querySelector("#exitContinueBtn");
+      continueBtn.querySelector(".exitchoicelabel").textContent = ex.continueLabel || "";
+      continueBtn.querySelector(".exitchoicedesc").textContent = ex.continueDesc || "";
+      continueBtn.addEventListener("click", function () {
+        if (typeof window.chooseExitDecision === "function") window.chooseExitDecision("continue");
+      });
+      const withdrawBtn = content.querySelector("#exitWithdrawBtn");
+      withdrawBtn.querySelector(".exitchoicelabel").textContent = ex.withdrawLabel || "";
+      withdrawBtn.querySelector(".exitchoicedesc").textContent = ex.withdrawDesc || "";
+      withdrawBtn.addEventListener("click", function () {
+        if (typeof window.chooseExitDecision === "function") window.chooseExitDecision("withdraw");
+      });
+      content.querySelector(".exitdeletionnote").textContent = ex.deletionNote || "";
+    }
+  }
+
+  /* --- Sprach-Modalität: KEIN Gesprächstext, nur Gesprächszustand --------
+     Absichtlich kein Mitlesen mehr — weder Frage noch LLM-Antwort noch die
+     eigenen Worte der teilnehmenden Person erscheinen live als Text. Wer
+     prüfen möchte, wie deutlich er/sie sprechen muss, kann das vorab im
+     Start-Overlay testen (siehe toggleMicTest()) — dort inklusive
+     Live-Transkription als echter Verständlichkeits-Check.
+
+     Wessen Zug es ist, entscheidet, welches Symbol erscheint (nicht mehr
+     "ist gerade irgendein Ton aktiv") — Mikrofon fürs Warten auf und
+     Aufnehmen der Nutzer-Antwort, Lautsprecher fürs Verarbeiten und
+     Sprechen des LLM. Kein Text mehr in der Mitte (.vlabel entfällt) — der
+     Button-Text darunter trägt die Information allein, redundanter Text an
+     zwei Stellen wirkte unruhig. Bögen/Wellen zeigen IMMER echte Amplitude,
+     nie eine vorgetäuschte Animation (sonst liefe die Anzeige weiter, auch
+     wenn kein Ton kommt bzw. das Mikro nichts aufnimmt). */
+  const MIC_ICON_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0"/><path d="M12 17v4"/></svg>';
+  const SPEAKER_ICON_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5 6 9H2v6h4l5 4V5Z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M18.5 5.5a9 9 0 0 1 0 13"/></svg>';
+
+  function renderSpeech(chat) {
+    let mode, subState, label;
+    if (cfg.clinicianSpeaking) {
+      mode = "speaker"; subState = "speaking"; label = "Frage abwarten";
+    } else if (cfg.clinicianTyping || cfg.processingResponse) {
+      mode = "speaker"; subState = "thinking"; label = "Auf Reaktion warten";
+    } else if (cfg.userRecording) {
+      mode = "mic"; subState = "listening"; label = "Antwort beenden";
+    } else {
+      mode = "mic"; subState = "ready"; label = "Antworten";
+    }
+
+    let vstate = chat.querySelector("#vstate");
+    if (!vstate) {
+      // Lautsprecher und Mikrofon als EIN einheitliches Bauteil: Symbol +
+      // Balken nebeneinander, gleiche Icon-Größe — Wellenbalken statt Bögen
+      // (vertrauter aus Sprachnachrichten-Apps, für beide "Sprecher" gleich
+      // aufgebaut, damit die Äquivalenz auch optisch stimmt).
+      chat.innerHTML =
+        '<div class="vstate" id="vstate">' +
+          '<div class="vobj" id="vobj">' +
+            '<div class="vunit vunit-speaker" id="vUnitSpeaker">' +
+              '<svg class="vicon" viewBox="0 0 24 24" width="24" height="24" ' +
+                   'fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' +
+                '<path d="M11 5 6 9H2v6h4l5 4V5Z" fill="currentColor" stroke="none"/>' +
+              '</svg>' +
+              '<div class="vbars" id="vSpeakerBars"><i></i><i></i><i></i><i></i></div>' +
+            '</div>' +
+            '<div class="vunit vunit-mic" id="vUnitMic">' +
+              '<svg class="vicon" viewBox="0 0 24 24" width="24" height="24" ' +
+                   'fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' +
+                '<rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0"/><path d="M12 17v4"/>' +
+              '</svg>' +
+              '<div class="vbars" id="vMicBars"><i></i><i></i><i></i><i></i></div>' +
+            '</div>' +
+          '</div>' +
+        '</div>';
+      vstate = chat.querySelector("#vstate");
+    }
+
+    document.getElementById("vobj").className = "vobj mode-" + mode;
+    document.getElementById("vUnitSpeaker").className = "vunit vunit-speaker" +
+      (subState === "thinking" ? " thinking" : "") + (subState === "speaking" ? " speaking" : "");
+    document.getElementById("vUnitMic").className = "vunit vunit-mic" + (subState === "listening" ? " listening" : "");
+
+    // Aufräumen: Reste der jeweils anderen Anzeige zurücksetzen, damit
+    // nichts von einem vorherigen Zustand sichtbar hängen bleibt.
+    if (mode !== "mic") {
+      document.querySelectorAll("#vMicBars i").forEach(function (bar) {
+        bar.style.height = "";
+        bar.classList.remove("live");
+      });
+    }
+    if (!(mode === "speaker" && subState === "speaking")) {
+      document.querySelectorAll("#vSpeakerBars i").forEach(function (bar) {
+        bar.style.height = "";
+        bar.classList.remove("live");
+      });
+    }
+
+    // Mikro-Button-Zustand (Klick-Bedienung bleibt vorerst bestehen — das
+    // automatische Öffnen ist ein eigener, noch folgender Schritt).
+    const btn = document.getElementById("micBtn");
+    if (btn) {
+      btn.classList.toggle("rec", !!cfg.userRecording);
+      const disabled = cfg.processingResponse || cfg.clinicianSpeaking;
+      btn.disabled = disabled;
+      btn.classList.toggle("disabled", disabled);
+      btn.style.pointerEvents = disabled ? "none" : "auto";
+      document.getElementById("micLabel").textContent = label;
+      // Solange das LLM spricht, ist es gerade "sein" Ton, nicht das
+      // Mikrofon der teilnehmenden Person — das Symbol macht das sichtbar.
+      const circle = btn.querySelector(".miccircle");
+      if (circle) {
+        circle.innerHTML = subState === "speaking" ? SPEAKER_ICON_SVG : MIC_ICON_SVG;
+      }
+    }
+
+    chat.scrollTop = chat.scrollHeight;
+  }
+
+  /* --- Overlay-Bedienung (Forscher) ------------------------------------- */
+  // Tastenkürzel zum Ein-/Ausblenden
+  document.addEventListener("keydown", function (e) {
+    if ((e.metaKey || e.ctrlKey) && e.shiftKey && (e.key === "R" || e.key === "r")) {
+      e.preventDefault();
+      document.getElementById("overlay").classList.toggle("hidden");
+    }
+  });
+  // Embodiment / Modalität live umschalten (zum Testen der Bedingungen)
+  document.getElementById("embSeg").addEventListener("click", function (e) {
+    const b = e.target.closest("[data-emb]"); if (!b) return;
+    cfg.embodiment = b.dataset.emb; render();
+  });
+  document.getElementById("modTog").addEventListener("click", function (e) {
+    const b = e.target.closest("[data-mod]"); if (!b) return;
+    cfg.modality = b.dataset.mod; render();
+  });
+  // Mikro per Klick umschalten (Sprach-Modalität, PC-tauglich).
+  // >>> HIER hängst du deine Aufnahme an: bei Start MediaRecorder starten und den
+  //     STT-Text laufend in cfg.liveTranscript schreiben + render(); bei Stopp die
+  //     fertige Eingabe an dein Flask-Backend senden (analog sendChatMessage). <<<
+  var micBtn = document.getElementById("micBtn");
+  if (micBtn) micBtn.addEventListener("click", function () {
+    if (cfg.processingResponse) {
+      return;
+    }
+    cfg.userRecording = !cfg.userRecording;
+    if (typeof window.onMicToggle === "function") window.onMicToggle(cfg.userRecording);
+    render();
+  });
+
+  /* --- Verlauf: reine Rückschau (beide Modalitäten). Stoppt eine laufende
+         Aufnahme automatisch, damit man nicht "gegen den Verlauf" spricht. */
+  var histBtn = document.getElementById("histBtn");
+  if (histBtn) histBtn.addEventListener("click", function () {
+    if (!cfg.historyOpen && cfg.userRecording) {
+      cfg.userRecording = false;
+      if (typeof window.onMicToggle === "function") window.onMicToggle(false);
+    }
+    cfg.historyOpen = !cfg.historyOpen;
+    render();
+  });
+
+  /* --- Frage wiederholen: nur Sprach-Modalität, spielt die zuletzt
+         gesprochenen Häppchen erneut ab (siehe replayLastQuestion() in
+         conversation.js). */
+  var replayBtn = document.getElementById("replayBtn");
+  if (replayBtn) replayBtn.addEventListener("click", function () {
+    if (replayBtn.disabled) return;
+    if (typeof window.replayLastQuestion === "function") window.replayLastQuestion();
+  });
+
+  /* --- Interview beenden nach normalem Abschluss: führt direkt in den
+         Exit-Flow, ohne Rückfrage. --------------------------------------- */
+  var endInterviewBtn = document.getElementById("endInterviewBtn");
+  if (endInterviewBtn) endInterviewBtn.addEventListener("click", function () {
+    if (typeof window.startNaturalExit === "function") window.startNaturalExit();
+  });
+
+  /* --- Freiwilliger Abbruch: Button oben rechts -> Rückfrage -------------- */
+  var abortBtn = document.getElementById("abortBtn");
+  if (abortBtn) {
+    abortBtn.textContent = cfg.exit.abortButton || "Interview vorzeitig beenden";
+    abortBtn.addEventListener("click", function () {
+      if (typeof window.startAbortFlow === "function") window.startAbortFlow();
+    });
+  }
+
+  var safetyBannerDismiss = document.getElementById("safetyBannerDismiss");
+  if (safetyBannerDismiss) safetyBannerDismiss.addEventListener("click", function () {
+    if (typeof window.dismissSafetyHint === "function") window.dismissSafetyHint();
+  });
+
+  var confirmCancelBtn = document.getElementById("confirmCancelBtn");
+  if (confirmCancelBtn) confirmCancelBtn.addEventListener("click", function () {
+    if (typeof window.cancelAbort === "function") window.cancelAbort();
+  });
+
+  var confirmConfirmBtn = document.getElementById("confirmConfirmBtn");
+  if (confirmConfirmBtn) confirmConfirmBtn.addEventListener("click", function () {
+    if (typeof window.confirmAbort === "function") window.confirmAbort();
+  });
+
+  /* --- Testton: reine Web-Audio-Erzeugung, kein Server/TTS nötig ---------
+     Der Lautsprecher färbt sich grün und die Balken schlagen aus, exakt
+     nach der ECHTEN Lautstärke des gerade gespielten Tons (über einen
+     eigenen AnalyserNode) — keine vorgetäuschte Animation, dieselbe Logik
+     wie beim Lautsprecher im echten Interview (siehe
+     window.updateSpeakingLevel() weiter unten und createSpokenAudioPlayer()
+     in conversation.js). Fällt Web Audio aus, wird der Ton trotzdem normal
+     abgespielt, nur ohne Anzeige. */
+  function playTestTone() {
+    const speakerIcon = document.getElementById("testSpeakerIcon");
+    const bars = document.querySelectorAll("#testSoundBars i");
+    const wobble = [0.85, 1, 1.15, 1];
+    let rafId = null;
+
+    function setLevel(level) {
+      bars.forEach(function (bar, i) {
+        const h = 6 + level * 26 * (wobble[i] || 1);
+        bar.style.height = Math.min(32, h) + "px";
+        bar.classList.toggle("live", level > 0.08);
+      });
+    }
+
+    try {
+      const ctx = new (window.AudioContext || window.webkitAudioContext)();
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 256;
+      const dataArray = new Uint8Array(analyser.frequencyBinCount);
+
+      osc.type = "sine";
+      osc.frequency.value = 440;
+      gain.gain.setValueAtTime(0, ctx.currentTime);
+      gain.gain.linearRampToValueAtTime(0.25, ctx.currentTime + 0.06);
+      gain.gain.linearRampToValueAtTime(0.25, ctx.currentTime + 0.5);
+      gain.gain.linearRampToValueAtTime(0, ctx.currentTime + 0.6);
+
+      osc.connect(gain);
+      gain.connect(analyser);
+      analyser.connect(ctx.destination); // <- ohne das: kein Ton mehr!
+      osc.start();
+      osc.stop(ctx.currentTime + 0.65);
+
+      if (speakerIcon) speakerIcon.classList.add("active");
+
+      (function tick() {
+        analyser.getByteTimeDomainData(dataArray);
+        let sumSquares = 0;
+        for (let i = 0; i < dataArray.length; i++) {
+          const v = (dataArray[i] - 128) / 128;
+          sumSquares += v * v;
+        }
+        const rms = Math.sqrt(sumSquares / dataArray.length);
+        setLevel(Math.min(1, rms * 4));
+        rafId = requestAnimationFrame(tick);
+      })();
+
+      osc.onended = function () {
+        if (rafId) cancelAnimationFrame(rafId);
+        setLevel(0);
+        if (speakerIcon) speakerIcon.classList.remove("active");
+        ctx.close();
+      };
+    } catch (err) {
+      console.warn("Testton: Amplituden-Anzeige nicht verfügbar, Ton wird trotzdem versucht.", err);
+      if (speakerIcon) speakerIcon.classList.remove("active");
+    }
+  }
+
+  /* --- Mikrofon-Test: zeigt eine echte Pegelanzeige, nimmt aber nichts auf,
+         sendet nichts und speichert nichts — reines lokales Feedback. ----- */
+  let micTestStream = null;
+  let micTestContext = null;
+  let micTestRafId = null;
+  let micTestRecognition = null;
+
+  function startMicTestTranscription() {
+    const SpeechRecognitionCtor = window.SpeechRecognition || window.webkitSpeechRecognition;
+    const out = document.getElementById("micTestTranscript");
+    if (!out) return;
+    if (!SpeechRecognitionCtor) {
+      out.textContent = "Live-Transkription in diesem Browser nicht verfügbar.";
+      out.classList.add("on");
+      return;
+    }
+    micTestRecognition = new SpeechRecognitionCtor();
+    micTestRecognition.lang = "de-DE";
+    micTestRecognition.interimResults = true;
+    micTestRecognition.continuous = true;
+    micTestRecognition.onresult = function (event) {
+      let transcript = "";
+      for (let i = 0; i < event.results.length; i++) {
+        transcript = event.results[i][0].transcript;
+      }
+      out.textContent = transcript || "…";
+    };
+    micTestRecognition.onerror = function () {
+      // Bewusst still — der Pegelbalken zeigt weiterhin, dass das Mikrofon
+      // an sich funktioniert, auch wenn die Erkennung mal aussetzt.
+    };
+    out.textContent = "…";
+    out.classList.add("on");
+    micTestRecognition.start();
+  }
+
+  function stopMicTestTranscription() {
+    if (micTestRecognition) {
+      try { micTestRecognition.stop(); } catch (err) { /* bereits gestoppt */ }
+      micTestRecognition = null;
+    }
+    const out = document.getElementById("micTestTranscript");
+    if (out) {
+      out.classList.remove("on");
+      out.textContent = "";
+    }
+  }
+
+  async function toggleMicTest() {
+    if (micTestStream) {
+      stopMicTest();
+      return;
+    }
+    const btn = document.getElementById("testMicBtn");
+    const meter = document.getElementById("micLevelMeter");
+    const micIcon = document.getElementById("testMicIcon");
+    try {
+      micTestStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      micTestContext = new (window.AudioContext || window.webkitAudioContext)();
+      const source = micTestContext.createMediaStreamSource(micTestStream);
+      const analyser = micTestContext.createAnalyser();
+      analyser.fftSize = 256;
+      source.connect(analyser);
+      const data = new Uint8Array(analyser.frequencyBinCount);
+
+      if (btn) {
+        btn.classList.add("active");
+        btn.querySelector("span").textContent = "Mikrofon-Test stoppen";
+      }
+      const bars = meter ? meter.querySelectorAll("i") : [];
+      const wobble = [0.85, 1, 1.15, 1];
+
+      startMicTestTranscription();
+
+      (function tick() {
+        analyser.getByteTimeDomainData(data);
+        let sumSquares = 0;
+        for (let i = 0; i < data.length; i++) {
+          const v = (data[i] - 128) / 128;
+          sumSquares += v * v;
+        }
+        const rms = Math.sqrt(sumSquares / data.length);
+        const level = Math.min(1, rms * 4); // normale Sprechlautstärke sichtbar ausschlagen lassen
+        bars.forEach(function (bar, i) {
+          const h = 6 + level * 26 * (wobble[i] || 1);
+          bar.style.height = Math.min(32, h) + "px";
+          bar.classList.toggle("live", level > 0.08);
+        });
+        if (micIcon) micIcon.classList.toggle("active", level > 0.08);
+        micTestRafId = requestAnimationFrame(tick);
+      })();
+    } catch (err) {
+      console.warn("Mikrofon-Test fehlgeschlagen.", err);
+      if (btn) {
+        btn.querySelector("span").textContent = "Mikrofon nicht verfügbar";
+      }
+    }
+  }
+
+  function stopMicTest() {
+    if (micTestRafId) {
+      cancelAnimationFrame(micTestRafId);
+      micTestRafId = null;
+    }
+    if (micTestStream) {
+      micTestStream.getTracks().forEach(function (track) { track.stop(); });
+      micTestStream = null;
+    }
+    if (micTestContext) {
+      micTestContext.close();
+      micTestContext = null;
+    }
+    stopMicTestTranscription();
+    const btn = document.getElementById("testMicBtn");
+    const meter = document.getElementById("micLevelMeter");
+    const micIcon = document.getElementById("testMicIcon");
+    if (btn) {
+      btn.classList.remove("active");
+      btn.querySelector("span").textContent = "Mikrofon testen";
+    }
+    if (meter) {
+      meter.querySelectorAll("i").forEach(function (bar) {
+        bar.style.height = "";
+        bar.classList.remove("live");
+      });
+    }
+    if (micIcon) micIcon.classList.remove("active");
+  }
+
+  /* --- Start-Overlay: Checkliste befüllen, Button erst aktiv, sobald die
+         Eröffnungsnachricht vom Server da ist (siehe loadInterviewStart()
+         in conversation.js, das parallel im Hintergrund lädt). ----------- */
+  function initStart() {
+    const ov = document.getElementById("startov");
+    if (!ov) return;
+
+    document.getElementById("startTitle").textContent = cfg.startTitle || "Bereit fürs Interview?";
+    document.getElementById("startSub").textContent = cfg.startSubtitle || "";
+
+    const list = document.getElementById("startList");
+    if (list && Array.isArray(cfg.startChecklist)) {
+      list.innerHTML = cfg.startChecklist.map(function () {
+        return '<li><span class="startcheck">' +
+          '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>' +
+          '</span><span></span></li>';
+      }).join("");
+      // Text per textContent gesetzt, nicht per String-Konkatenation — so
+      // kann kein Inhalt aus conversation.js als HTML interpretiert werden.
+      list.querySelectorAll("li > span:last-child").forEach(function (el, i) {
+        el.textContent = cfg.startChecklist[i];
+      });
+    }
+
+    const soundBtn = document.getElementById("testSoundBtn");
+    if (soundBtn) {
+      soundBtn.querySelector("span").textContent = cfg.startSoundTestLabel || "Testton abspielen";
+      soundBtn.addEventListener("click", playTestTone);
+    }
+    const micTestBtn = document.getElementById("testMicBtn");
+    if (micTestBtn) {
+      micTestBtn.querySelector("span").textContent = cfg.startMicTestLabel || "Mikrofon testen";
+      micTestBtn.addEventListener("click", toggleMicTest);
+    }
+
+    const btn = document.getElementById("startBtn");
+  const isReady = !!cfg.pendingOpeningMessage;
+
+  let sessionCreated = false;
+
+  btn.textContent = isReady
+    ? (cfg.startButton || "Interview starten")
+    : (cfg.startLoadingLabel || "Bereitet sich vor – einen Moment bitte …");
+
+  const generatedCodePanel = document.getElementById(
+    "generatedParticipantCode"
+  );
+  const generatedCodeValue = document.getElementById(
+    "generatedCodeValue"
+  );
+  const copyCodeBtn = document.getElementById(
+    "copyParticipantCode"
+  );
+
+  // Teilnehmercode kopieren
+  copyCodeBtn.addEventListener("click", async function () {
+    const code = generatedCodeValue.textContent;
+
+    try {
+      await navigator.clipboard.writeText(code);
+      copyCodeBtn.textContent = "Kopiert!";
+    } catch (error) {
+      alert("Der Code konnte nicht kopiert werden. Bitte notieren Sie ihn manuell.");
+    }
+  });
+
+  btn.addEventListener("click", async function () {
+    if (btn.disabled) return;
+
+    // Zweiter Klick: Interview starten, ohne eine neue Session anzulegen.
+    if (sessionCreated) {
+      stopMicTest();
+      ov.classList.add("hidden");
+
+      if (cfg.modality === "speech") {
+        window.playOpeningSpoken();
+      } else {
+        playOpening(cfg.pendingOpeningMessage || "");
+      }
+
+      return;
+    }
+
+    btn.disabled = true;
+
+    const participantCode = (
+      document.getElementById("participantCode").value || ""
+    ).trim();
+
+    const historicalConsent = document.getElementById(
+      "historicalConsent"
+    ).checked;
+
+    const researchConsent = document.getElementById(
+      "researchConsent"
+    ).checked;
+
+    const audioConsent = document.getElementById(
+      "audioConsent"
+    ).checked;
+
+    // Forschungseinwilligung ist immer erforderlich.
+    if (!researchConsent) {
+      alert("Bitte stimmen Sie der Forschungsteilnahme zu, um fortzufahren.");
+      btn.disabled = false;
+      return;
+    }
+
+    // Audioeinwilligung ist nur für die Sprachbedingung erforderlich.
+    if (cfg.modality === "speech" && !audioConsent) {
+      alert("Bitte stimmen Sie der Verarbeitung Ihrer Audioaufnahmen zu.");
+      btn.disabled = false;
+      return;
+    }
+
+    try {
+      const response = await fetch("/api/interview/session", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify({
+          participant_code: participantCode || null,
+          historical_retrieval_consent: historicalConsent,
+          research_consent: researchConsent,
+          audio_consent: audioConsent,
+          consent_version: "v1",
+          experimental_condition: `${cfg.embodiment}_${cfg.modality}`
+        })
+      });
+
+      const data = await response.json();
+
+      if (!response.ok) {
+        throw new Error(data.error || "Could not create interview session.");
+      }
+
+      sessionCreated = true;
+
+      // Neuen Teilnehmercode anzeigen, falls einer generiert wurde.
+      if (data.participant_code) {
+        generatedCodeValue.textContent = data.participant_code;
+        generatedCodePanel.classList.remove("hidden");
+
+        btn.textContent = "Weiter zum Interview";
+        btn.disabled = false;
+
+        return;
+      }
+
+      // Bestehender Teilnehmer: direkt mit dem Interview beginnen.
+      stopMicTest();
+      ov.classList.add("hidden");
+
+      if (cfg.modality === "speech") {
+        window.playOpeningSpoken();
+      } else {
+        playOpening(cfg.pendingOpeningMessage || "");
+      }
+
+    } catch (error) {
+      alert("Could not start the interview: " + error.message);
+      btn.disabled = false;
+    }
+  });
+
+  }
+
+  /* --- Gibt die Eröffnungsnachricht Wort für Wort aus, so als würde das
+         LLM sie gerade live generieren (gilt nur für DIESE eine Nachricht,
+         nicht für spätere Antworten). --------------------------------- */
+  function playOpening(text) {
+    const words = text.split(" ").filter(function (w) { return w.length > 0; });
+    cfg.messages = [{ role: "clinician", text: "" }];
+    render();
+
+    if (words.length === 0) {
+      return;
+    }
+
+    let shown = 0;
+    const timer = setInterval(function () {
+      shown += 1;
+      cfg.messages[0].text = words.slice(0, shown).join(" ");
+      render();
+      if (shown >= words.length) {
+        clearInterval(timer);
+      }
+    }, 150);
+  }
+
+  // Vom Hintergrund-Fetch in conversation.js aufgerufen, sobald die
+  // Eröffnungsnachricht angekommen ist (auch wenn das Overlay schon
+  // sichtbar ist und noch auf den Klick gewartet wird).
+  window.onOpeningMessageReady = function () {
+    const btn = document.getElementById("startBtn");
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = cfg.startButton || "Interview starten";
+    }
+  };
+
+  // Von conversation.js aus dem laufenden Mikrofonsignal aufgerufen (siehe
+  // startMicRecording()), damit die Balken im "Ich höre zu"-Zustand
+  // tatsächlich auf die echte Lautstärke reagieren, statt ein starres
+  // CSS-Muster abzuspielen — genau wie beim Mikrofon-Test im Start-Overlay.
+  window.updateListeningLevel = function (level) {
+    const bars = document.querySelectorAll("#vMicBars i");
+    if (!bars.length) return;
+    const wobble = [0.85, 1, 1.15, 1];
+    bars.forEach(function (bar, i) {
+      const h = 6 + level * 26 * (wobble[i] || 1);
+      bar.style.height = Math.min(32, h) + "px";
+      bar.classList.toggle("live", level > 0.08);
+    });
+  };
+
+  // Von conversation.js aus dem AnalyserNode der laufenden Sprachausgabe
+  // aufgerufen (siehe createSpokenAudioPlayer()) — dieselbe Balken-Logik wie
+  // beim Mikrofon, nach ECHTER Lautstärke der Tonspur, keine vorgetäuschte
+  // Animation.
+  window.updateSpeakingLevel = function (level) {
+    const bars = document.querySelectorAll("#vSpeakerBars i");
+    if (!bars.length) return;
+    const wobble = [0.85, 1, 1.15, 1];
+    bars.forEach(function (bar, i) {
+      const h = 6 + level * 26 * (wobble[i] || 1);
+      bar.style.height = Math.min(32, h) + "px";
+      bar.classList.toggle("live", level > 0.08);
+    });
+  };
+
+  window.render = render;
+  window.setupTextInput = setupTextInput;
+
+  setupTextInput();
+  initStart();
+  render();
+})();
+</script>
+</body>
+</html>

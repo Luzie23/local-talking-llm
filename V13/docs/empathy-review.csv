@@ -1,0 +1,13 @@
+trial,scene,turn,reviewer,recognizes_emotion_0_to_2,grounded_in_patient_words_0_to_2,respects_uncertainty_0_to_2,respects_request_to_move_on_0_to_2,quote_or_reason
+,explicit_distress,,A,,,,,
+,explicit_distress,,B,,,,,
+,loss,,A,,,,,
+,loss,,B,,,,,
+,uncertainty,,A,,,,,
+,uncertainty,,B,,,,,
+,clarification,,A,,,,,
+,clarification,,B,,,,,
+,refusal,,A,,,,,
+,refusal,,B,,,,,
+,P1,,A,,,,,
+,P1,,B,,,,,
