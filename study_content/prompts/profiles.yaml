@@ -8,7 +8,7 @@
 #   verbatim           - the next fixed question is attached completely
 #                        unchanged after the model's feedback. Use this for
 #                        standardized / validated instruments where exact
-#                        wording matters (e.g. SCID-style modules).
+#                        wording matters (e.g. structured modules).
 #   natural_transition - the model smoothly rewords the transition into the
 #                        next question, without changing its meaning. Use
 #                        this for more conversational, exploratory guides.

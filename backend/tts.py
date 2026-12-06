@@ -33,7 +33,7 @@ from piper import PiperVoice
 # Where downloaded voice model files (.onnx + .onnx.json) live. Not inside
 # study_content/, since these are large binary downloads you fetch once per
 # machine, not something you hand-edit — see the setup instructions above.
-TTS_MODELS_DIR = os.path.join(
+TTS_MODELS_DIR = os.environ.get("PIPER_MODELS_DIR") or os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tts_models"
 )
 

@@ -1,163 +1,96 @@
-import os
 import sys
-from types import SimpleNamespace
+from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "backend"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 
 import agents.interview_orchestrator as orchestrator
-from agents.judgment_agent import JudgmentResult
+from agents.navigation_agent import NavigationDecision
+from backend.agents.diagnosis_agent import BranchProposal
 from interview_guide import InterviewGuide
 
 
-def prepare_test(monkeypatch):
-    guide = InterviewGuide("depression_scid_example.yaml")
+def reach_first_gate(guide, recorder, llm, last_answer="Nein"):
+    for answer in ("Nein", "Nein"):
+        outcome = orchestrator.handle_turn(llm, guide, recorder, answer)
+        assert outcome.trace["branches"] == []
+    return orchestrator.handle_turn(llm, guide, recorder, last_answer)
 
+
+def test_diagnosis_agent_resolves_only_the_configured_rule_once(monkeypatch):
+    guide = InterviewGuide(str(Path(__file__).parent / "fixtures" / "diamond_v11.yaml"))
+    original = guide._diagnosis_agent.propose
+    suggest = MagicMock(wraps=original)
+    monkeypatch.setattr(guide._diagnosis_agent, "propose", suggest)
     recorder = MagicMock()
-    recorder.session_id = "current-session-123"
+    llm = MagicMock()
 
-    judgment = JudgmentResult(
-        intent="answer",
-        sufficiency="sufficient",
-        reasoning="The participant provided a sufficient answer.",
-        evidence_quote="Gut.",
-    )
+    outcome = reach_first_gate(guide, recorder, llm)
 
+    suggest.assert_called_once()
+    assert llm.mock_calls == []
+    assert guide.current_question()["id"] == "D_LOW_MOOD"
+    branch, = outcome.trace["branches"]
+    assert branch["gate_met"] is True
+    assert branch["routed_to"] == "D_LOW_MOOD"
+    assert branch["branch"]["rule_id"] == "M_LIFETIME_GATE"
+    assert branch["branch"]["origin"] == "project_yaml"
+    assert all(check["observed_answer"] == "nein" for check in branch["branch"]["checks"])
+    assert recorder.record_navigation.call_args.kwargs["executed_next_item_id"] == "D_LOW_MOOD"
+
+
+@pytest.mark.parametrize("proposal, expected", [
+    (BranchProposal("M_LIFETIME_GATE", True), "agreed"),
+    (BranchProposal("M_LIFETIME_GATE", False), "differed"),
+    (BranchProposal("D_CURRENT_GATE", True), "invalid"),
+    (BranchProposal("M_LIFETIME_GATE", "nein"), "invalid"),
+    (None, "abstained"),
+    (RuntimeError("simulated adapter failure"), "error"),
+])
+def test_comparison_adapter_cannot_change_the_interview(proposal, expected):
+    shadow = MagicMock()
+    if isinstance(proposal, Exception):
+        shadow.propose.side_effect = proposal
+    else:
+        shadow.propose.return_value = proposal
+    guide = InterviewGuide(str(Path(__file__).parent / "fixtures" / "diamond_v11.yaml"), shadow_branch_agent=shadow)
+
+    outcome = reach_first_gate(guide, MagicMock(), MagicMock())
+
+    assert guide.current_question()["id"] == "D_LOW_MOOD"
+    assert outcome.trace["branches"][0]["branch"]["comparison"]["status"] == expected
+    shadow.propose.assert_called_once()
+    context = shadow.propose.call_args.args[0]
+    assert context.guide_version == guide.guide_version
+    assert context.rule_id == "M_LIFETIME_GATE"
+    assert context.on_match == "D_LOW_MOOD"
+    assert [check.item_id for check in context.checks] == ["M_ELEVATED", "M_EXPANSIVE", "M_IRRITABLE"]
+
+
+def test_refusal_is_recorded_as_missing_data_for_the_rule():
+    guide = InterviewGuide(str(Path(__file__).parent / "fixtures" / "diamond_v11.yaml"))
+
+    outcome = reach_first_gate(guide, MagicMock(), MagicMock(), "überspringen")
+
+    assert guide.current_question()["id"] == "M_IRRITABLE_CURRENT"
+    branch, = outcome.trace["branches"]
+    assert branch["gate_met"] is False
+    assert branch["branch"]["checks"][-1]["observed_answer"] is None
+
+
+def test_existing_question_id_cannot_bypass_a_guide_rule(monkeypatch):
+    guide = InterviewGuide(str(Path(__file__).parent / "fixtures" / "diamond_v11.yaml"))
+    recorder = MagicMock()
     monkeypatch.setattr(
         orchestrator,
-        "judge_answer",
-        lambda llm, item, turns: judgment,
+        "decide_next_action",
+        lambda **_: NavigationDecision(action="branch", reason="simulated invalid jump", next_step="D_LOW_MOOD"),
     )
 
-    diagnosis_agent = MagicMock()
-    diagnosis_agent.collect_evidence.return_value = []
+    orchestrator.handle_turn(MagicMock(), guide, recorder, "Nein")
 
-    monkeypatch.setattr(
-        orchestrator,
-        "DiagnosisAgent",
-        lambda: diagnosis_agent,
-    )
-
-    diagnosis_draft = SimpleNamespace(
-        model_dump=lambda: {
-            "recommendation": "continue_assessment",
-            "recommended_item_id": None,
-            "reasoning": "Test diagnosis result.",
-        }
-    )
-
-    monkeypatch.setattr(
-        orchestrator,
-        "analyze_evidence",
-        lambda **kwargs: diagnosis_draft,
-    )
-
-    return guide, recorder, diagnosis_agent
-
-
-def test_authorized_historical_session_ids_are_forwarded(monkeypatch):
-    guide, recorder, diagnosis_agent = prepare_test(monkeypatch)
-
-    authorized_ids = ["historical-session-1", "historical-session-2"]
-
-    orchestrator.handle_turn(
-        llm=MagicMock(),
-        guide=guide,
-        recorder=recorder,
-        answer_text="Gut.",
-        authorized_historical_session_ids=authorized_ids,
-    )
-
-    diagnosis_agent.collect_evidence.assert_called_once()
-
-    call_kwargs = diagnosis_agent.collect_evidence.call_args.kwargs
-
-    assert call_kwargs["current_session_id"] == "current-session-123"
-    assert call_kwargs["authorized_historical_session_ids"] == authorized_ids
-
-
-def test_missing_historical_session_ids_default_to_empty_list(monkeypatch):
-    guide, recorder, diagnosis_agent = prepare_test(monkeypatch)
-
-    orchestrator.handle_turn(
-        llm=MagicMock(),
-        guide=guide,
-        recorder=recorder,
-        answer_text="Gut.",
-    )
-
-    call_kwargs = diagnosis_agent.collect_evidence.call_args.kwargs
-
-    assert call_kwargs["authorized_historical_session_ids"] == []
-
-
-def test_diagnosis_failure_does_not_break_interview(monkeypatch):
-    guide, recorder, diagnosis_agent = prepare_test(monkeypatch)
-
-    diagnosis_agent.collect_evidence.side_effect = RuntimeError(
-        "Simulated database failure"
-    )
-
-    original_item_id = guide.current_question()["id"]
-
-    outcome = orchestrator.handle_turn(
-        llm=MagicMock(),
-        guide=guide,
-        recorder=recorder,
-        answer_text="Gut.",
-    )
-
-    assert outcome.trace["diagnosis"] is None
-    assert "Simulated database failure" in outcome.trace["diagnosis_error"]
-
-    assert outcome.trace["executed"]["action"] == "advance"
-    assert guide.current_question()["id"] != original_item_id
-
-
-def test_diagnosis_recommendation_does_not_override_scid_navigation(monkeypatch):
-    guide, recorder, diagnosis_agent = prepare_test(monkeypatch)
-
-    diagnosis_draft = SimpleNamespace(
-        model_dump=lambda: {
-            "recommendation": "assessment_complete",
-            "recommended_item_id": None,
-            "reasoning": "Diagnosis Agent suggests completing the assessment.",
-        }
-    )
-
-    monkeypatch.setattr(
-        orchestrator,
-        "analyze_evidence",
-        lambda **kwargs: diagnosis_draft,
-    )
-
-    original_item_id = guide.current_question()["id"]
-
-    outcome = orchestrator.handle_turn(
-        llm=MagicMock(),
-        guide=guide,
-        recorder=recorder,
-        answer_text="Gut.",
-    )
-
-    assert outcome.trace["diagnosis"]["recommendation"] == "assessment_complete"
-
-    # Navigation still follows the Judgment Agent and InterviewGuide rules.
-    assert outcome.trace["executed"]["action"] == "advance"
-    assert guide.current_question()["id"] != original_item_id
-    assert guide.current_question() is not None
-
-def test_diagnosis_recommendation_is_serialized_into_trace(monkeypatch):
-    guide, recorder, diagnosis_agent = prepare_test(monkeypatch)
-
-    outcome = orchestrator.handle_turn(
-        llm=MagicMock(),
-        guide=guide,
-        recorder=recorder,
-        answer_text="Gut.",
-    )
-
-    assert isinstance(outcome.trace["diagnosis"], dict)
-    assert outcome.trace["diagnosis"]["recommendation"] == "continue_assessment"
+    assert guide.current_question()["id"] == "M_ELEVATED"
+    recorder.record_navigation.assert_not_called()
+    assert "configured interview guide rule" in recorder.log_system_event.call_args.args[-1]

@@ -1,0 +1,436 @@
+{
+  "full": {
+    "turns": [
+      "M_ELEVATED",
+      "M_ELEVATED_CURRENT",
+      "M_EXPANSIVE",
+      "M_EXPANSIVE_CURRENT",
+      "M_IRRITABLE",
+      "M_IRRITABLE_CURRENT",
+      "M_RECENT_DESCRIBE",
+      "M_RECENT_DATES",
+      "M_RECENT_PERSIST",
+      "M_RECENT_ENERGY",
+      "M_RECENT_ACTIVITY",
+      "M_RECENT_FUNCTION",
+      "M_RECENT_HOSPITAL",
+      "M_RECENT_BELIEFS",
+      "M_RECENT_VOICES",
+      "M_RECENT_WEEK",
+      "M_RECENT_FOUR_DAYS",
+      "M_RECENT_GRANDIOSITY",
+      "M_RECENT_SLEEP",
+      "M_RECENT_TALK",
+      "M_RECENT_THOUGHTS",
+      "M_RECENT_DISTRACTION",
+      "M_RECENT_MOTOR",
+      "M_RECENT_RISK",
+      "M_RECENT_CHANGE",
+      "M_RECENT_OBSERVED",
+      "M_RECENT_CAUSES",
+      "M_PAST",
+      "M_PREVIOUS_DESCRIBE",
+      "M_PREVIOUS_DATES",
+      "M_PREVIOUS_PERSIST",
+      "M_PREVIOUS_ENERGY",
+      "M_PREVIOUS_ACTIVITY",
+      "M_PREVIOUS_FUNCTION",
+      "M_PREVIOUS_HOSPITAL",
+      "M_PREVIOUS_BELIEFS",
+      "M_PREVIOUS_VOICES",
+      "M_PREVIOUS_WEEK",
+      "M_PREVIOUS_FOUR_DAYS",
+      "M_PREVIOUS_GRANDIOSITY",
+      "M_PREVIOUS_SLEEP",
+      "M_PREVIOUS_TALK",
+      "M_PREVIOUS_THOUGHTS",
+      "M_PREVIOUS_DISTRACTION",
+      "M_PREVIOUS_MOTOR",
+      "M_PREVIOUS_RISK",
+      "M_PREVIOUS_CHANGE",
+      "M_PREVIOUS_OBSERVED",
+      "M_PREVIOUS_CAUSES",
+      "D_LOW_MOOD",
+      "D_LOW_MOOD_CURRENT",
+      "D_LOSS_INTEREST",
+      "D_LOSS_INTEREST_CURRENT",
+      "D_RECENT_DESCRIBE",
+      "D_RECENT_DATES",
+      "D_RECENT_CHANGE",
+      "D_RECENT_PERSIST",
+      "D_RECENT_TWO_WEEKS",
+      "D_EPISODE_COUNT",
+      "D_RECENT_APPETITE",
+      "D_RECENT_SLEEP",
+      "D_RECENT_MOTOR",
+      "D_RECENT_ENERGY",
+      "D_RECENT_GUILT",
+      "D_RECENT_FOCUS",
+      "D_RECENT_SUICIDALITY",
+      "D_RECENT_SYMPTOMS_CURRENT",
+      "D_RECENT_DISTRESS",
+      "D_RECENT_FUNCTION",
+      "D_RECENT_CAUSES",
+      "D_PAST",
+      "D_PREVIOUS_DESCRIBE",
+      "D_PREVIOUS_DATES",
+      "D_PREVIOUS_CHANGE",
+      "D_PREVIOUS_PERSIST",
+      "D_PREVIOUS_TWO_WEEKS",
+      "D_PREVIOUS_APPETITE",
+      "D_PREVIOUS_SLEEP",
+      "D_PREVIOUS_MOTOR",
+      "D_PREVIOUS_ENERGY",
+      "D_PREVIOUS_GUILT",
+      "D_PREVIOUS_FOCUS",
+      "D_PREVIOUS_SUICIDALITY",
+      "D_PREVIOUS_SYMPTOMS_CURRENT",
+      "D_PREVIOUS_DISTRESS",
+      "D_PREVIOUS_FUNCTION",
+      "D_PREVIOUS_CAUSES"
+    ],
+    "gates": {
+      "M_LIFETIME_GATE": [
+        false,
+        "M_CURRENT"
+      ],
+      "M_CURRENT_GATE": [
+        false,
+        "M_RECENT_DESCRIBE"
+      ],
+      "M_RECENT_CORE_GATE": [
+        false,
+        "M_RECENT_FUNCTION"
+      ],
+      "M_PAST_GATE": [
+        false,
+        "M_PREVIOUS_DESCRIBE"
+      ],
+      "M_PREVIOUS_CORE_GATE": [
+        false,
+        "M_PREVIOUS_FUNCTION"
+      ],
+      "M_LAST_MONTH_GATE": [
+        false,
+        "D_LOW_MOOD"
+      ],
+      "D_LIFETIME_GATE": [
+        false,
+        "D_CURRENT"
+      ],
+      "D_CURRENT_GATE": [
+        false,
+        "D_RECENT_DESCRIBE"
+      ],
+      "D_RECENT_CORE_GATE": [
+        false,
+        "D_EPISODE_COUNT"
+      ],
+      "D_PAST_GATE": [
+        false,
+        "D_PREVIOUS_DESCRIBE"
+      ],
+      "D_PREVIOUS_CORE_GATE": [
+        false,
+        "D_PREVIOUS_EPISODE_COUNT"
+      ],
+      "D_LAST_MONTH_GATE": [
+        false,
+        "M_EPISODE_REVIEW"
+      ]
+    }
+  },
+  "negative": {
+    "turns": [
+      "M_ELEVATED",
+      "M_EXPANSIVE",
+      "M_IRRITABLE",
+      "D_LOW_MOOD",
+      "D_LOSS_INTEREST"
+    ],
+    "gates": {
+      "M_LIFETIME_GATE": [
+        true,
+        "D_LOW_MOOD"
+      ],
+      "D_LIFETIME_GATE": [
+        true,
+        "M_EPISODE_REVIEW"
+      ]
+    }
+  },
+  "past only": {
+    "turns": [
+      "M_ELEVATED",
+      "M_ELEVATED_CURRENT",
+      "M_EXPANSIVE",
+      "M_EXPANSIVE_CURRENT",
+      "M_IRRITABLE",
+      "M_IRRITABLE_CURRENT",
+      "M_PAST",
+      "M_PREVIOUS_DESCRIBE",
+      "M_PREVIOUS_DATES",
+      "M_PREVIOUS_PERSIST",
+      "M_PREVIOUS_ENERGY",
+      "M_PREVIOUS_ACTIVITY",
+      "M_PREVIOUS_FUNCTION",
+      "M_PREVIOUS_HOSPITAL",
+      "M_PREVIOUS_BELIEFS",
+      "M_PREVIOUS_VOICES",
+      "M_PREVIOUS_WEEK",
+      "M_PREVIOUS_FOUR_DAYS",
+      "M_PREVIOUS_GRANDIOSITY",
+      "M_PREVIOUS_SLEEP",
+      "M_PREVIOUS_TALK",
+      "M_PREVIOUS_THOUGHTS",
+      "M_PREVIOUS_DISTRACTION",
+      "M_PREVIOUS_MOTOR",
+      "M_PREVIOUS_RISK",
+      "M_PREVIOUS_CHANGE",
+      "M_PREVIOUS_OBSERVED",
+      "M_PREVIOUS_CAUSES",
+      "M_LAST_MONTH_DISTRESS",
+      "M_LAST_MONTH_FUNCTION",
+      "D_LOW_MOOD",
+      "D_LOW_MOOD_CURRENT",
+      "D_LOSS_INTEREST",
+      "D_LOSS_INTEREST_CURRENT",
+      "D_PAST",
+      "D_PREVIOUS_DESCRIBE",
+      "D_PREVIOUS_DATES",
+      "D_PREVIOUS_CHANGE",
+      "D_PREVIOUS_PERSIST",
+      "D_PREVIOUS_TWO_WEEKS",
+      "D_PREVIOUS_EPISODE_COUNT",
+      "D_PREVIOUS_APPETITE",
+      "D_PREVIOUS_SLEEP",
+      "D_PREVIOUS_MOTOR",
+      "D_PREVIOUS_ENERGY",
+      "D_PREVIOUS_GUILT",
+      "D_PREVIOUS_FOCUS",
+      "D_PREVIOUS_SUICIDALITY",
+      "D_PREVIOUS_SYMPTOMS_CURRENT",
+      "D_PREVIOUS_DISTRESS",
+      "D_PREVIOUS_FUNCTION",
+      "D_PREVIOUS_CAUSES",
+      "D_LAST_MONTH_DISTRESS",
+      "D_LAST_MONTH_FUNCTION"
+    ],
+    "gates": {
+      "M_LIFETIME_GATE": [
+        false,
+        "M_CURRENT"
+      ],
+      "M_CURRENT_GATE": [
+        true,
+        "M_PAST"
+      ],
+      "M_PAST_GATE": [
+        false,
+        "M_PREVIOUS_DESCRIBE"
+      ],
+      "M_PREVIOUS_CORE_GATE": [
+        false,
+        "M_PREVIOUS_FUNCTION"
+      ],
+      "M_LAST_MONTH_GATE": [
+        true,
+        "M_LAST_MONTH_DISTRESS"
+      ],
+      "D_LIFETIME_GATE": [
+        false,
+        "D_CURRENT"
+      ],
+      "D_CURRENT_GATE": [
+        true,
+        "D_PAST"
+      ],
+      "D_PAST_GATE": [
+        false,
+        "D_PREVIOUS_DESCRIBE"
+      ],
+      "D_PREVIOUS_CORE_GATE": [
+        false,
+        "D_PREVIOUS_EPISODE_COUNT"
+      ],
+      "D_LAST_MONTH_GATE": [
+        true,
+        "D_LAST_MONTH_DISTRESS"
+      ]
+    }
+  },
+  "core negative": {
+    "turns": [
+      "M_ELEVATED",
+      "M_ELEVATED_CURRENT",
+      "M_EXPANSIVE",
+      "M_EXPANSIVE_CURRENT",
+      "M_IRRITABLE",
+      "M_IRRITABLE_CURRENT",
+      "M_RECENT_DESCRIBE",
+      "M_RECENT_DATES",
+      "M_RECENT_PERSIST",
+      "M_RECENT_ENERGY",
+      "M_RECENT_ACTIVITY",
+      "M_PAST",
+      "M_PREVIOUS_DESCRIBE",
+      "M_PREVIOUS_DATES",
+      "M_PREVIOUS_PERSIST",
+      "M_PREVIOUS_ENERGY",
+      "M_PREVIOUS_ACTIVITY",
+      "D_LOW_MOOD",
+      "D_LOW_MOOD_CURRENT",
+      "D_LOSS_INTEREST",
+      "D_LOSS_INTEREST_CURRENT",
+      "D_RECENT_DESCRIBE",
+      "D_RECENT_DATES",
+      "D_RECENT_CHANGE",
+      "D_RECENT_PERSIST",
+      "D_RECENT_TWO_WEEKS",
+      "D_PAST",
+      "D_PREVIOUS_DESCRIBE",
+      "D_PREVIOUS_DATES",
+      "D_PREVIOUS_CHANGE",
+      "D_PREVIOUS_PERSIST",
+      "D_PREVIOUS_TWO_WEEKS"
+    ],
+    "gates": {
+      "M_LIFETIME_GATE": [
+        false,
+        "M_CURRENT"
+      ],
+      "M_CURRENT_GATE": [
+        false,
+        "M_RECENT_DESCRIBE"
+      ],
+      "M_RECENT_CORE_GATE": [
+        true,
+        "M_PAST"
+      ],
+      "M_PAST_GATE": [
+        false,
+        "M_PREVIOUS_DESCRIBE"
+      ],
+      "M_PREVIOUS_CORE_GATE": [
+        true,
+        "D_LOW_MOOD"
+      ],
+      "D_LIFETIME_GATE": [
+        false,
+        "D_CURRENT"
+      ],
+      "D_CURRENT_GATE": [
+        false,
+        "D_RECENT_DESCRIBE"
+      ],
+      "D_RECENT_CORE_GATE": [
+        true,
+        "D_PAST"
+      ],
+      "D_PAST_GATE": [
+        false,
+        "D_PREVIOUS_DESCRIBE"
+      ],
+      "D_PREVIOUS_CORE_GATE": [
+        true,
+        "D_LAST_MONTH_GATE"
+      ],
+      "D_LAST_MONTH_GATE": [
+        false,
+        "M_EPISODE_REVIEW"
+      ]
+    }
+  },
+  "no separate past": {
+    "turns": [
+      "M_ELEVATED",
+      "M_ELEVATED_CURRENT",
+      "M_EXPANSIVE",
+      "M_EXPANSIVE_CURRENT",
+      "M_IRRITABLE",
+      "M_IRRITABLE_CURRENT",
+      "M_RECENT_DESCRIBE",
+      "M_RECENT_DATES",
+      "M_RECENT_PERSIST",
+      "M_RECENT_ENERGY",
+      "M_RECENT_ACTIVITY",
+      "M_RECENT_FUNCTION",
+      "M_RECENT_HOSPITAL",
+      "M_RECENT_BELIEFS",
+      "M_RECENT_VOICES",
+      "M_RECENT_WEEK",
+      "M_RECENT_FOUR_DAYS",
+      "M_RECENT_GRANDIOSITY",
+      "M_RECENT_SLEEP",
+      "M_RECENT_TALK",
+      "M_RECENT_THOUGHTS",
+      "M_RECENT_DISTRACTION",
+      "M_RECENT_MOTOR",
+      "M_RECENT_RISK",
+      "M_RECENT_CHANGE",
+      "M_RECENT_OBSERVED",
+      "M_RECENT_CAUSES",
+      "M_PAST",
+      "D_LOW_MOOD",
+      "D_LOW_MOOD_CURRENT",
+      "D_LOSS_INTEREST",
+      "D_LOSS_INTEREST_CURRENT",
+      "D_RECENT_DESCRIBE",
+      "D_RECENT_DATES",
+      "D_RECENT_CHANGE",
+      "D_RECENT_PERSIST",
+      "D_RECENT_TWO_WEEKS",
+      "D_EPISODE_COUNT",
+      "D_RECENT_APPETITE",
+      "D_RECENT_SLEEP",
+      "D_RECENT_MOTOR",
+      "D_RECENT_ENERGY",
+      "D_RECENT_GUILT",
+      "D_RECENT_FOCUS",
+      "D_RECENT_SUICIDALITY",
+      "D_RECENT_SYMPTOMS_CURRENT",
+      "D_RECENT_DISTRESS",
+      "D_RECENT_FUNCTION",
+      "D_RECENT_CAUSES",
+      "D_PAST"
+    ],
+    "gates": {
+      "M_LIFETIME_GATE": [
+        false,
+        "M_CURRENT"
+      ],
+      "M_CURRENT_GATE": [
+        false,
+        "M_RECENT_DESCRIBE"
+      ],
+      "M_RECENT_CORE_GATE": [
+        false,
+        "M_RECENT_FUNCTION"
+      ],
+      "M_PAST_GATE": [
+        true,
+        "D_LOW_MOOD"
+      ],
+      "D_LIFETIME_GATE": [
+        false,
+        "D_CURRENT"
+      ],
+      "D_CURRENT_GATE": [
+        false,
+        "D_RECENT_DESCRIBE"
+      ],
+      "D_RECENT_CORE_GATE": [
+        false,
+        "D_EPISODE_COUNT"
+      ],
+      "D_PAST_GATE": [
+        true,
+        "D_LAST_MONTH_GATE"
+      ],
+      "D_LAST_MONTH_GATE": [
+        false,
+        "M_EPISODE_REVIEW"
+      ]
+    }
+  }
+}

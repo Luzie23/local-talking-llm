@@ -13,7 +13,6 @@ common = {
     "clarification_count": 0,
     "max_clarifications": 1,
     "next_step": None,
-    "cannot_answer_moves_on": False,
 }
 
 # 1. Katılımcı sorunun neden sorulduğunu soruyor
@@ -33,7 +32,6 @@ r2 = check(
     clarification_count=1,
     max_clarifications=1,
     next_step=None,
-    cannot_answer_moves_on=False,
 )
 assert r2.action == "rephrase"
 
@@ -53,7 +51,6 @@ r4 = check(
     clarification_count=1,
     max_clarifications=1,
     next_step=None,
-    cannot_answer_moves_on=False,
 )
 assert r4.action == "skip"
 

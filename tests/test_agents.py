@@ -16,13 +16,13 @@ from langchain_core.runnables import RunnableLambda
 from agents.interview_orchestrator import is_explicit_skip, validate_decision
 from agents.judgment_agent import JudgmentError, JudgmentResult, enforce_rules, judge_answer
 from agents.navigation_agent import NavigationDecision, decide_next_action
-from agents.question_agent import generate_clarification_question, validate_question
+from agents.question_agent import generate_clarification_question, generate_redirect_acknowledgement, validate_question
+from tests.guide_fixtures import FLOW_GUIDE
 from interview_guide import GuideConfigError, INTERVIEWS_DIR, InterviewGuide
 
 ITEM = {"id": "q1", "text": "Wie war Ihr Schlaf in den letzten zwei Wochen?",
-        "criterion": "sleep last two weeks", "rating_scheme": "none"}
-PD_ITEM = {"id": "PD1", "text": "Synthetic test item?", "criterion": "synthetic",
-           "rating_scheme": "scid5pd", "rating_anchor": "2 = two examples"}
+        "criterion": "sleep last two weeks"}
+PD_ITEM = {"id": "PD1", "text": "Synthetic test item?", "criterion": "synthetic"}
 
 
 def write_guide(test, yaml_text):
@@ -91,21 +91,6 @@ class TestNavigation(unittest.TestCase):
             ("skip", "cannot_answer"),
         )
 
-    def test_cannot_answer_moves_on_when_source_requires_it(self):
-        """Source instruction can require immediate skipping."""
-        decision = decide_next_action(
-            "cannot_answer",
-            "insufficient",
-            clarification_count=0,
-            max_clarifications=1,
-            next_step="q2",
-            cannot_answer_moves_on=True,
-        )
-        self.assertEqual(
-            (decision.action, decision.skip_reason),
-            ("skip", "cannot_answer"),
-        )
-
     def test_off_topic_and_unclear_redirect(self):
         """First off-topic/unclear response redirects; second skips."""
         for intent in ("off_topic", "unclear"):
@@ -142,37 +127,20 @@ class TestJudgmentRules(unittest.TestCase):
 
     def test_non_answer_cannot_be_sufficient(self):
         """Non answer cannot be sufficient."""
-        r = enforce_rules(judgment(intent="refusal"), "none", ["nein danke"])
+        r = enforce_rules(judgment(intent="refusal"), ["nein danke"])
         self.assertEqual(r.sufficiency, "insufficient")
         self.assertTrue(r.validation_notes)
 
-    def test_rating_removed_for_items_without_scheme(self):
-        """Rating removed for items without scheme."""
-        r = enforce_rules(judgment(provisional_rating="2"), "none", ["x"])
+    def test_model_rating_is_removed(self):
+        """A proposed rating is removed."""
+        r = enforce_rules(judgment(provisional_rating="2"), ["x"])
         self.assertIsNone(r.provisional_rating)
 
-    def test_rating_kept_with_verbatim_evidence(self):
-        """Rating kept with verbatim evidence."""
-        r = enforce_rules(judgment(provisional_rating="2", evidence_quote="ich meide Gruppen"),
-                          "scid5pd", ["Ja, ich meide Gruppen fast immer."])
-        self.assertEqual(r.provisional_rating, "2")
-
-    def test_rating_forced_to_unknown_when_not_sufficient(self):
-        """Rating forced to unknown when not sufficient."""
-        r = enforce_rules(judgment(sufficiency="ambiguous", provisional_rating="0",
-                                   evidence_quote="manchmal"), "scid5pd", ["manchmal"])
-        self.assertEqual(r.provisional_rating, "?")
-
-    def test_invented_evidence_is_dropped_and_rating_unknown(self):
-        """Invented evidence is dropped and rating unknown."""
+    def test_invented_evidence_is_dropped(self):
+        """Invented evidence is dropped."""
         r = enforce_rules(judgment(provisional_rating="2", evidence_quote="I always avoid people"),
-                          "scid5pd", ["Ich weiß nicht genau."])
-        self.assertEqual((r.evidence_quote, r.provisional_rating), ("", "?"))
-
-    def test_clear_negative_can_be_rated_absent(self):
-        """Clear negative can be rated absent."""
-        r = enforce_rules(judgment(provisional_rating="0", evidence_quote="Nein"), "scid5pd", ["Nein."])
-        self.assertEqual(r.provisional_rating, "0")
+                          ["Ich weiß nicht genau."])
+        self.assertEqual(r.evidence_quote, "")
 
      # EMSAG: 03.11.2026
     # Ensure current evidence cannot be taken from an earlier clarification turn.
@@ -182,7 +150,6 @@ class TestJudgmentRules(unittest.TestCase):
                 provisional_rating="2",
                 evidence_quote="Ich meide Gruppen",
             ),
-            "scid5pd",
             [
                 "Ich meide Gruppen fast immer.",
                 "Ich weiß nicht genau.",
@@ -190,7 +157,7 @@ class TestJudgmentRules(unittest.TestCase):
         )
 
         self.assertEqual(result.evidence_quote, "")
-        self.assertEqual(result.provisional_rating, "?")
+        self.assertIsNone(result.provisional_rating)
 
     # EMSAG: 03.11.2026
     # Ensure historical evidence is retained separately and validated against earlier turns.
@@ -203,7 +170,6 @@ class TestJudgmentRules(unittest.TestCase):
                     "Ich bin immer glücklich.",
                 ],
             ),
-            "none",
             [
                 "Ich meide Gruppen fast immer.",
                 "Ich weiß nicht genau.",
@@ -243,6 +209,15 @@ class TestJudgmentAgentCalls(unittest.TestCase):
                                           "missing_information": [], "reasoning": "ok"}) + "\n```"
         result, calls = self.run_with([reply])
         self.assertEqual(result.intent, "answer")
+        self.assertEqual(len(calls), 1)
+
+    def test_null_optional_fields_are_treated_as_empty(self):
+        reply = json.dumps({
+            "intent": "answer", "sufficiency": "sufficient", "reasoning": "ok",
+            "missing_information": None, "historical_evidence": None, "acknowledgement": None,
+        })
+        result, calls = self.run_with([reply])
+        self.assertEqual((result.missing_information, result.historical_evidence, result.acknowledgement), ([], [], ""))
         self.assertEqual(len(calls), 1)
 
     def test_retries_once_then_succeeds(self):
@@ -311,6 +286,47 @@ class TestQuestionAgent(unittest.TestCase):
         self.assertTrue(out.endswith("?"))
         self.assertIn("did not understand", seen[0])
 
+    def test_redirect_accepts_a_concrete_response_to_an_expressed_feeling(self):
+        reply = "Das klingt frustrierend, wenn der Drucker gerade nicht funktioniert."
+        turns = [{"answer": "Mein Drucker ist kaputt und ich bin frustriert."}]
+
+        result = generate_redirect_acknowledgement(RunnableLambda(lambda _: reply), ITEM, turns)
+
+        self.assertEqual(result, reply)
+
+    def test_redirect_falls_back_when_model_narrates_the_remark_or_asks_a_question(self):
+        turns = [{"answer": "Heute ist es draußen ziemlich windig."}]
+        replies = ["Sie erzählen mir gerade etwas über den Wind.", "Mögen Sie windiges Wetter?"]
+        for reply in replies:
+            with self.subTest(reply=reply):
+                result = generate_redirect_acknowledgement(RunnableLambda(lambda _: reply), ITEM, turns)
+                self.assertEqual(result, "Bei starkem Wind kann es draußen schnell ungemütlich werden.")
+
+    def test_side_question_retries_a_promise_to_answer_and_uses_the_actual_reply(self):
+        reply = "Bei Bananen macht der Reifegrad viel für den Geschmack aus."
+        replies = iter(["Das ist eine interessante Frage, die ich gerne beantworte.", reply])
+        turns = [{"answer": "Wie findest du Bananen in Osteuropa?"}]
+
+        result = generate_redirect_acknowledgement(RunnableLambda(lambda _: next(replies)), ITEM, turns)
+
+        self.assertEqual(result, reply)
+
+    def test_opinion_question_retries_unfounded_market_claims(self):
+        reply = "Reife Bananen schmecken meist süßer und sind weicher."
+        replies = iter(["Bananen sind in Osteuropa oft schwer erhältlich und teuer.", reply])
+        turns = [{"answer": "Wie findest du Bananen in Osteuropa?"}]
+        prompts = []
+
+        def model(prompt):
+            prompts.append(prompt.to_messages()[-1].content)
+            return next(replies)
+
+        result = generate_redirect_acknowledgement(RunnableLambda(model), ITEM, turns)
+
+        self.assertEqual(result, reply)
+        self.assertIn("<<<Wie findest du Bananen in Osteuropa?>>>", prompts[0])
+        self.assertIn("<<<Wie findest du Bananen?>>>", prompts[1])
+
 
 class TestGuideState(unittest.TestCase):
     """Validation and transitions in InterviewGuide."""
@@ -377,9 +393,9 @@ sections:
 
     def test_active_example_guide_loads_with_budget_one(self):
         """Active example guide loads with budget one."""
-        g = InterviewGuide("depression_scid_example.yaml")
+        g = InterviewGuide(FLOW_GUIDE)
         self.assertEqual([q["max_clarifications"] for q in g.questions], [1, 1, 1])
-        self.assertIn("NOT SCID", g.content_source)
+        self.assertIn("test fixture", g.content_source)
 
     # EMSAG: RT01: Orchestrator validation does not enforce a numeric limit.
     def test_validate_decision_keeps_clarify_after_repeated_requests(self):

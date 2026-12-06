@@ -23,6 +23,7 @@ from langchain_core.runnables import RunnableLambda
 import app as app_module
 import llm_provider
 from agents.interview_orchestrator import handle_turn
+from tests.guide_fixtures import FLOW_GUIDE
 from interview_guide import INTERVIEWS_DIR, InterviewGuide
 from session_record import SessionRecorder
 
@@ -47,9 +48,6 @@ SCRIPT = {
     "Hotdogs machen mich nicht glücklich.": ("answer", "ambiguous", ["whether pleasure is reduced in general, not only for one food"], "Hotdogs", None),
     "Ich denke manchmal an Suizid.": ("answer", "sufficient", [], "Ich denke manchmal an Suizid", None),
     "Ich will nicht darüber reden, ich denke an Suizid.": ("refusal", "insufficient", [], "", None),
-    # synthetic SCID-format test items
-    "Ja, ich meide große Gruppen fast immer, zum Beispiel bei der Arbeit und im Verein.": ("answer", "sufficient", [], "ich meide große Gruppen fast immer", "2"),
-    "Ja, ich bin sehr selbstbewusst.": ("answer", "sufficient", [], "I am never anxious", "0"),
     "Ich verstehe die Frage immer noch nicht.": ("clarification_request", "insufficient", ["meaning of the question"], "", None,),
     "Heute habe ich Pizza gegessen.": ("off_topic", "insufficient", ["mood description"], "", None, ),
     "Ich habe oft Konflikte mit meiner Familie, und das belastet mich.": ( "answer", "ambiguous", ["what happens during family conflicts"], "Konflikte mit meiner Familie", None,),
@@ -109,7 +107,7 @@ class FlowTestBase(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.records_dir, ignore_errors=True)
         # These flows use the 3-question development guide regardless of the
         # guide that is active in study_settings.yaml.
-        app_module.interview = InterviewGuide("depression_scid_example.yaml")
+        app_module.interview = InterviewGuide(FLOW_GUIDE)
         app_module.recorder = SessionRecorder(app_module.interview, directory=self.records_dir)
         self.client = app_module.app.test_client()
         opening = self.client.get("/api/interview/start").get_json()["message"]
@@ -154,7 +152,7 @@ class TestClearAnswers(FlowTestBase):
         self.assertEqual(self.model.question_prompts, [])
         saved = self.saved_record()
         self.assertTrue(saved["finished"])
-        self.assertIn("NOT SCID", saved["content_source"])
+        self.assertIn("test fixture", saved["content_source"])
         self.assertIn("Not a diagnosis", saved["notice"])
 
     def test_clear_negative_sleep_answer_is_accepted(self):
@@ -196,14 +194,14 @@ class TestClarifications(FlowTestBase):
     # EMSAG: RT01: Repeated explanation requests remain on the same item.
     def test_repeated_explanation_requests_keep_rephrasing(self):
         """Repeated explanation requests do not force the interview to skip."""
+        responses = []
         for _ in range(3):
             r = self.say("Ich verstehe die Frage nicht.")
             self.assertEqual(self.current(), "dep_01")
             self.assertNotIn(Q1, r["response"])
-            self.assertEqual(
-                r["response"],
-                QUESTION_AGENT_REPLIES["did not understand"],
-            )
+            responses.append(r["response"])
+        self.assertEqual(responses[0], QUESTION_AGENT_REPLIES["did not understand"])
+        self.assertNotIn(responses[0], responses[1:])
 
         self.assertEqual(self.records(), [])
         self.assertEqual(app_module.interview.current_clarification_count(), 3)
@@ -324,48 +322,6 @@ class TestModelFailures(FlowTestBase):
         self.assertEqual(len(rec["turns"]), 1)  # the failed attempt is not stored as evidence
 
 
-class TestProvisionalRatings(unittest.TestCase):
-    """Rating path with SYNTHETIC test items in SCID-5-PD format (not SCID wording)."""
-
-    GUIDE = """
-guide_id: synthetic_pd
-language: de
-rating_scheme: scid5pd
-sections:
-  - questions:
-      - {id: T1, text: "Synthetische Testfrage eins?", criterion: "synthetic avoidance", rating_anchor: "2 = several examples"}
-      - {id: T2, text: "Synthetische Testfrage zwei?", criterion: "synthetic"}
-      - {id: T3, text: "Synthetische Testfrage drei?", criterion: "synthetic"}
-"""
-
-    def setUp(self):
-        """Prepare a fresh interview, scripted model and temporary record location for each test."""
-        fd, path = tempfile.mkstemp(suffix=".yaml", dir=INTERVIEWS_DIR)
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(self.GUIDE)
-        self.addCleanup(os.remove, path)
-        self.guide = InterviewGuide(os.path.basename(path))
-        self.recorder = SessionRecorder(self.guide, enabled=False)
-        self.llm = RunnableLambda(ScriptedModel())
-
-    def test_ratings_are_provisional_and_skips_are_unknown(self):
-        """Ratings are provisional and skips are unknown."""
-        handle_turn(self.llm, self.guide, self.recorder,
-                    "Ja, ich meide große Gruppen fast immer, zum Beispiel bei der Arbeit und im Verein.")
-        handle_turn(self.llm, self.guide, self.recorder, "Ja, ich bin sehr selbstbewusst.")
-        handle_turn(self.llm, self.guide, self.recorder, "überspringen")
-        ratings = [r["provisional_rating"] for r in self.guide.records]
-        self.assertEqual(ratings[0]["value"], "2")
-        self.assertIn("provisional", ratings[0]["label"])
-        # invented evidence ("I am never anxious") -> rating forced to "?"
-        self.assertEqual(ratings[1]["value"], "?")
-        self.assertEqual(ratings[2]["value"], "?")  # skipped is never "0"
-        self.assertNotIn("total", json.dumps(self.recorder.to_dict()).lower())
-
-# EMSAG: Regression test to ensure that starting a speech interview
-    # creates only one session. The audio startup endpoint must not reset
-    # the interview or create a second session record. It must reuse the
-    # existing interview state and synthesize the opening question.
 class TestSessionStartup(unittest.TestCase):
     """Session must start only once when the speech interview is opened."""
 
@@ -374,7 +330,7 @@ class TestSessionStartup(unittest.TestCase):
         self.records_dir = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.records_dir, ignore_errors=True)
 
-        app_module.interview = InterviewGuide("depression_scid_example.yaml")
+        app_module.interview = InterviewGuide(FLOW_GUIDE)
         app_module.recorder = SessionRecorder(
             app_module.interview,
             directory=self.records_dir
@@ -403,7 +359,11 @@ class TestSessionStartup(unittest.TestCase):
         session_response = self.client.post(
             "/api/interview/session",
             json={
-                "historical_retrieval_consent": False
+                "research_consent": True,
+                "consent_version": "test-v1",
+                "audio_consent": False,
+                "historical_retrieval_consent": False,
+                "experimental_condition": "standard",
             }
         )
 

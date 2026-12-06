@@ -1,22 +1,33 @@
-# interviews/
+# DIAMOND-G interview guide
 
-This folder holds the interview guides — one YAML file per guide (for
-example a depression screening guide, or a general mental-health guide).
-Each file lists the fixed questions in order, exactly as the assistant
-presents them to the participant, plus the framing message shown at the
-start and the closing message shown at the end.
+`diamond_mood_de.yaml` implements the German DIAMOND-G v1.5.02 research
+interview for Bipolar I, Bipolar II and Major Depression. The active file
+is configured in `study_content/study_settings.yaml`.
 
-`depression_scid_example.yaml` is a working example — copy it and edit the
-copy to create your own guide. See the comments at the top of that file for
-what each field means. Note: its questions are team-written development
-content, NOT SCID wording.
+The guide separates episodes in the last month from prior episodes.
+Each source question points to its printed PDF page in `source_page`.
+A `negative_answer_gate` moves past an interview block when the referenced
+screens all have a direct negative answer. Each last-month distress
+and functioning block uses an `answer_gate` and requires a direct
+negative answer to the current-phase screen and a direct affirmative
+answer to the previous-phase screen. The depressive block also requires
+confirmation of the earlier phase's two-week duration. Clinical decision
+points are recorded for clinician review. The guide can pause on safety triggers.
 
-`scid5pd_de.yaml` (active) is the SKID-5-PD interview (all 10 personality
-disorders + Other Specified PD). The German wording is an UNOFFICIAL working
-translation of the English SCID-5-PD and must be reviewed by the project
-psychologist. See the header of that file for the structure, the items the
-chatbot does not ask, and the source-defined routing.
+## Conversation and source material
 
-Which guide is currently active is set in `study_content/study_settings.yaml`
-under `interview_guide`.
+DIAMOND uses `source_bound_followups: true`. A brief model-generated
+acknowledgement responds to off-topic content. The application adds a gentle
+transition and the active source question. The first off-topic reply returns
+to the current item. A second off-topic reply on the same item moves on
+with a gentle transition and records that item as unresolved. An explicit
+refusal can skip an item immediately.
 
+Entry screens have a fixed `clarification_text`. Other clarification requests
+repeat the source question. Optional PDF follow-up prompts are stored in
+`probes` for review and for source-restricted question-generation work.
+Clinical decisions and severity ratings require reviewer assessment.
+
+Version 1.5.02-v7.2 includes 84 source question entries, two questions
+adapted for the chat, 36 optional probe entries and four source instructions
+before the symptom groups.

@@ -29,14 +29,14 @@ class TestCreateLlm(unittest.TestCase):
         """Test that Ollama provider uses default model 'gemma3'."""
         create_llm = self._import_create_llm()
         create_llm("ollama")
-        mock_ollama.assert_called_once_with(model="gemma3", base_url="http://localhost:11434")
+        mock_ollama.assert_called_once_with(model="gemma3:4b", temperature=0.7, base_url="http://localhost:11434")
 
     @patch("langchain_ollama.OllamaLLM")
     def test_ollama_provider_custom_model(self, mock_ollama):
         """Test that Ollama provider accepts a custom model name."""
         create_llm = self._import_create_llm()
         create_llm("ollama", model="llama3")
-        mock_ollama.assert_called_once_with(model="llama3", base_url="http://localhost:11434")
+        mock_ollama.assert_called_once_with(model="llama3", temperature=0.7, base_url="http://localhost:11434")
 
     @patch("langchain_openai.ChatOpenAI")
     def test_minimax_provider_default_model(self, mock_chat):

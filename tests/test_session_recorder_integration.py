@@ -7,6 +7,7 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.engine import make_url
 
+from tests.guide_fixtures import FLOW_GUIDE
 from backend.interview_guide import InterviewGuide
 from backend.session_record import SessionRecorder, build_item_record
 
@@ -82,7 +83,7 @@ def db_factory(monkeypatch):
 def test_session_recorder_persists_closed_and_active_items(
     db_factory, tmp_path
 ):
-    guide = InterviewGuide("depression_scid_example.yaml")
+    guide = InterviewGuide(FLOW_GUIDE)
 
     recorder = SessionRecorder(
         guide=guide,
@@ -225,7 +226,7 @@ def test_session_recorder_persists_closed_and_active_items(
     assert saved_json["items"][0]["item_id"] == "dep_01"
 
 def test_session_recorder_persists_paused_status(db_factory, tmp_path):
-    guide = InterviewGuide("depression_scid_example.yaml")
+    guide = InterviewGuide(FLOW_GUIDE)
 
     recorder = SessionRecorder(
         guide=guide,
@@ -248,7 +249,7 @@ def test_session_recorder_persists_paused_status(db_factory, tmp_path):
 
 
 def test_session_recorder_persists_completed_status(db_factory, tmp_path):
-    guide = InterviewGuide("depression_scid_example.yaml")
+    guide = InterviewGuide(FLOW_GUIDE)
 
     recorder = SessionRecorder(
         guide=guide,
@@ -287,7 +288,7 @@ def test_session_recorder_persists_historical_retrieval_consent(
 ):
     # EMSAG: 04.11.2026
     # Verify that explicit historical retrieval consent is stored in PostgreSQL.
-    guide = InterviewGuide("depression_scid_example.yaml")
+    guide = InterviewGuide(FLOW_GUIDE)
 
     recorder = SessionRecorder(
         guide=guide,

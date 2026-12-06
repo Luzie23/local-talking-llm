@@ -1,6 +1,6 @@
 
 # EMSAG: 03.11.2026
-# Persist SCID item outcomes without treating skipped items as negative answers.
+# Persist item outcomes without treating skipped items as negative answers.
 
 import uuid
 from datetime import datetime, timezone

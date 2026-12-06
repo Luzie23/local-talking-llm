@@ -24,6 +24,7 @@ below).
 
 Used by: backend/app.py (the Flask web routes) and the terminal mode.
 """
+import json
 import os
 import re
 
@@ -70,7 +71,7 @@ def create_llm(provider: str, model: str | None = None, api_key: str | None = No
         send messages to.
     """
     if provider == "ollama":
-        return OllamaLLM(model=model or "gemma3", base_url="http://localhost:11434")
+        return OllamaLLM(model=model or "gemma3:4b", temperature=temperature, base_url="http://localhost:11434")
     elif provider == "minimax":
         from langchain_openai import ChatOpenAI
 
@@ -132,6 +133,27 @@ transition_prompt = ChatPromptTemplate.from_messages([
 # session id (currently there is only ever one participant at a time, as
 # decided in the project plan, so a single fixed session id is used).
 chat_sessions: dict[str, InMemoryChatMessageHistory] = {}
+
+
+def parse_model_json(raw_result: str) -> dict:
+    """Parse a model JSON object, including Markdown-fenced replies."""
+    text = (raw_result or "").strip()
+    if not text:
+        raise ValueError("The model returned an empty response.")
+
+    text = re.sub(r"^\s*```(?:json)?\s*", "", text, flags=re.IGNORECASE)
+    text = re.sub(r"\s*```\s*$", "", text)
+
+    if not text.startswith("{"):
+        start, end = text.find("{"), text.rfind("}")
+        if start == -1 or end <= start:
+            raise ValueError("No JSON object was found in the model response.")
+        text = text[start:end + 1]
+
+    parsed = json.loads(text)
+    if not isinstance(parsed, dict):
+        raise ValueError("The model response must be a JSON object.")
+    return parsed
 
 
 def response_text(result) -> str:

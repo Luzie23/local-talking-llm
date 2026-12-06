@@ -28,6 +28,7 @@ import threading
 import time
 from queue import Queue
 from pathlib import Path
+from datetime import datetime, timezone
 
 # EMSAG: 03.11.2026
 # Add the project root before local imports so backend.database is available in script mode.
@@ -44,9 +45,8 @@ import safety_check
 import speech
 import study_settings
 from behavior_profiles import load_behavior_profile
-from interview_guide import InterviewGuide
+from interview_guide import InterviewGuide, explicit_yes_no
 from session_record import SessionRecorder
-from backend.database.diagnosis_repository import DiagnosisEvidenceRepository
 
 # Agent workflow (Judgment / Navigation / Question Agents, coordinated by
 # the Orchestrator) — see backend/agents/interview_orchestrator.py.
@@ -114,7 +114,7 @@ def get_stt():
 # Which guide file is active is controlled by study_content/study_settings.yaml,
 # not by anything here — the fallback name below is only used if that
 # setting is missing entirely.
-_guide_filename = _settings.get("interview_guide", "depression_scid_example.yaml")
+_guide_filename = _settings.get("interview_guide", "diamond_mood_de.yaml")
 interview = InterviewGuide(_guide_filename)
 
 # EMSAG: 03.11.2026
@@ -126,6 +126,9 @@ recorder.database_enabled = True
 # This decides both the tone/strictness instructions and how the next fixed
 # question is delivered (verbatim vs. naturally reworded) — see Step 3 of
 # the project plan and backend/behavior_profiles.py.
+if os.environ.get("DIAMOND_REVIEW_CONSOLE") == "1":
+    from agents.printed_routes import console_reviewer
+    interview.clinical_reviewer = console_reviewer
 profile = load_behavior_profile(interview.behavior_profile)
 
 # --- Web server (used with --web) ------------------------------------------
@@ -209,7 +212,7 @@ def _acknowledge(prompt_text: str, answer_text: str) -> str:
     return feedback
 
 
-def process_answer(answer_text: str) -> list[dict]:
+def process_answer(answer_text: str, *, safety_flag: bool = False) -> list[dict]:
     """
     Process one participant message and return the reply as tagged sentences.
 
@@ -219,39 +222,43 @@ def process_answer(answer_text: str) -> list[dict]:
     function only converts the outcome into the sentence pieces the text
     and voice endpoints already expect.
     """
-    authorized_historical_session_ids = []
-
-    # EMSAG: 04.11.2026
-    # Retrieve historical sessions only with explicit consent for this session.
-    if (
-        recorder.session_id
-        and recorder.historical_retrieval_consent is True
+    item = interview.current_question()
+    if interview.safety_paused:
+        return _tag_sentences(interview.safety_pause_message, "feedback")
+    if item and interview.safety_pause_message and (
+        safety_flag or (item["safety_relevant"] and explicit_yes_no(answer_text) == "ja")
     ):
-        repository = DiagnosisEvidenceRepository()
-        authorized_historical_session_ids = (
-            repository.get_authorized_historical_session_ids(
-                recorder.session_id
-            )
+        interview.record_participant_turn(answer_text)
+        interview.paused = True
+        interview.safety_paused = True
+        recorder.log_system_event(
+            item["id"], "safety_pause",
+            "Configured keyword matched." if safety_flag else "Affirmative answer to a safety item.",
         )
+        recorder.save()
+        return _tag_sentences(interview.safety_pause_message, "feedback")
 
     outcome = handle_turn(
         llm,
         interview,
         recorder,
         answer_text,
-        acknowledge=_acknowledge,
-        authorized_historical_session_ids=authorized_historical_session_ids,
+        acknowledge=None if interview.evidence_screening else _acknowledge,
     )
     print(f"[agents] trace={json.dumps(outcome.trace, ensure_ascii=False, default=str)}")
 
     pieces = _tag_sentences(outcome.feedback, "feedback")
     if outcome.next_text:
         if (outcome.next_kind == "question" and outcome.feedback
-                and profile.question_delivery == "natural_transition"):
+                and not interview.literal_delivery and profile.question_delivery == "natural_transition"):
             # Flexible profile: blend acknowledgement and next question (meaning preserved).
             combined = llm_provider.get_natural_transition(
                 llm, outcome.feedback, outcome.next_text, language_code=args.language)
             return _tag_sentences(combined, "question")
+        if interview.literal_delivery and outcome.next_kind == "question":
+            item = interview.current_question()
+            if item and (label := interview.episode_label(item)):
+                pieces += _tag_sentences(label, "feedback")
         pieces += _tag_sentences(outcome.next_text, outcome.next_kind)
     return pieces
 
@@ -261,15 +268,48 @@ def process_answer(answer_text: str) -> list[dict]:
 def _start_new_session(
     participant_code: str | None = None,
     historical_retrieval_consent: bool = False,
+    research_consent: bool = False,
+    audio_consent: bool = False,
+    consent_version: str | None = None,
+    experimental_condition: str | None = None,
+    study_mode: str = "real_participant",
 ) -> None:
-    """Reset interview state and create a new researcher-only session record."""
+    """Reset interview state and create a session in the selected study mode."""
+
+    if study_mode == "real_participant" and research_consent is not True:
+        raise ValueError("Research consent is required.")
+
+    consent_timestamp = (
+        datetime.now(timezone.utc).isoformat()
+        if study_mode == "real_participant"
+        else None
+    )
+
     interview.reset()
 
     recorder.start(
         participant_code=participant_code,
         historical_retrieval_consent=historical_retrieval_consent,
+        study_mode=study_mode,
+        research_consent=research_consent,
+        research_consent_at=consent_timestamp,
+        consent_version=consent_version,
+        audio_consent=audio_consent,
+        experimental_condition=experimental_condition or "standard",
+        database_enabled=(study_mode == "real_participant"),
     )
 
+    recorder.metadata.update({
+        "model_name": args.model or (
+            "gemma3:4b" if args.provider == "ollama" else "MiniMax-M2.7"
+        ),
+        "model_provider": args.provider,
+        "model_temperature": args.temperature,
+        "prompt_version": "v1",
+        "application_version": "V13",
+    })
+
+    recorder.save()
     llm_provider.chat_sessions.clear()
 
     if recorder.session_id:
@@ -281,14 +321,8 @@ def _start_new_session(
 
 @app.route("/api/interview/start", methods=["GET"])
 def interview_start_endpoint():
-    """
-    Prepare the opening message without creating a database session.
-    The actual session is created only after the participant clicks Start.
-    """
-    interview.reset()
-    llm_provider.chat_sessions.clear()
-
-    first_question = interview.current_question()
+    """Preview the opening without altering an active interview."""
+    first_question = interview.opening_question
 
     if first_question is None:
         message = interview.framing_message
@@ -298,44 +332,84 @@ def interview_start_endpoint():
             f"{interview.presentation_text(first_question)}"
         ).strip()
 
-    return jsonify({"message": message})
+    return jsonify({"message": message, "question": interview.presentation_text(first_question) if first_question else ""})
 
 
 @app.route("/api/interview/session", methods=["POST"])
 def create_interview_session_endpoint():
     """
     Create the database session after the participant submits
-    their anonymous participant code.
+    their consent and optional participant code.
     """
     data = request.get_json(silent=True) or {}
+
     participant_code = data.get("participant_code")
     historical_retrieval_consent = data.get(
-        "historical_retrieval_consent",
-        False,
+        "historical_retrieval_consent", False
     )
+    research_consent = data.get("research_consent")
+    audio_consent = data.get("audio_consent", False)
+    consent_version = data.get("consent_version")
+    experimental_condition = data.get("experimental_condition")
+
+    # Research consent is mandatory.
+    if research_consent is not True:
+        return jsonify({
+            "error": "Research consent is required."
+        }), 403
+
+    if not isinstance(audio_consent, bool):
+        return jsonify({"error": "Invalid audio consent."}), 400
 
     if not isinstance(historical_retrieval_consent, bool):
-        return jsonify({"error": "Invalid historical retrieval consent."}), 400
+        return jsonify({
+            "error": "Invalid historical retrieval consent."
+        }), 400
 
     if participant_code is not None and not isinstance(participant_code, str):
         return jsonify({"error": "Invalid participant code."}), 400
+
+    if not isinstance(consent_version, str) or not consent_version.strip():
+        return jsonify({"error": "A valid consent version is required."}), 400
+
+    if experimental_condition is not None and not isinstance(
+        experimental_condition, str
+    ):
+        return jsonify({"error": "Invalid experimental condition."}), 400
+
+    # Audio consent is mandatory for speech conditions.
+    if (
+        isinstance(experimental_condition, str)
+        and experimental_condition.endswith("_speech")
+        and audio_consent is not True
+    ):
+        return jsonify({
+            "error": "Audio consent is required for speech interviews."
+        }), 403
 
     try:
         _start_new_session(
             participant_code=participant_code,
             historical_retrieval_consent=historical_retrieval_consent,
+            research_consent=research_consent,
+            audio_consent=audio_consent,
+            consent_version=consent_version,
+            experimental_condition=experimental_condition,
         )
     except (ValueError, RuntimeError) as exc:
         return jsonify({"error": str(exc)}), 400
     except Exception:
         app.logger.exception("Could not create interview session.")
-        return jsonify({"error": "Could not create interview session."}), 500
+        return jsonify({
+            "error": "Could not create interview session."
+        }), 500
 
     return jsonify({
         "success": True,
         "session_id": recorder.session_id,
         "participant_code": recorder.generated_participant_code,
     })
+
 
 @app.route("/api/interview/start/audio", methods=["GET"])
 def interview_start_audio_endpoint():
@@ -357,7 +431,7 @@ def interview_start_audio_endpoint():
     wiederholen" repeat just the question, not the greeting, consistent
     with how later turns are tagged (see process_answer()).
     """
-    first_question = interview.current_question()
+    first_question = interview.opening_question
 
     tagged_sentences = _tag_sentences(interview.framing_message, "framing")
     if first_question is not None:
@@ -385,8 +459,8 @@ def chat_endpoint():
     offering further answers instead of silently repeating the closing
     message. "safety_flag" is true if the participant's own answer matched
     a configured safety keyword (see backend/safety_check.py) — the
-    frontend shows a calm, non-blocking hint with support resources when
-    true; the interview is not interrupted.
+    frontend shows a support hint. Guides with a safety pause also return
+    "paused": true when the participant input triggers that pause.
     """
     data = request.get_json(silent=True) or {}
     answer_text = (data.get("text") or "").strip()
@@ -397,10 +471,19 @@ def chat_endpoint():
     if safety_flag:
         print("[safety] Stichwort in der Antwort der teilnehmenden Person erkannt — Hinweis wird eingeblendet.")
 
-    pieces = process_answer(answer_text)
+    if interview.safety_pause_message and recorder.database_enabled and not recorder.session_id:
+        return jsonify({"error": "Bitte starten Sie zuerst das Interview."}), 409
+
+    pieces = process_answer(answer_text, safety_flag=safety_flag)
     response = " ".join(p["text"] for p in pieces).strip()
     print(f"[interview] final response sent to browser: {response!r}")
-    return jsonify({"response": response, "finished": interview.is_finished(), "safety_flag": safety_flag})
+    return jsonify({
+        "response": response,
+        "pieces": pieces,
+        "finished": interview.is_finished(),
+        "safety_flag": safety_flag or interview.safety_paused,
+        "paused": interview.safety_paused,
+    })
 
 
 @app.route("/api/chat/audio", methods=["POST"])
@@ -421,8 +504,8 @@ def chat_audio_endpoint():
         Sent first, as soon as speech-to-text is done. "safety_flag" is
         true if the participant's own words matched a configured safety
         keyword (see backend/safety_check.py) — the frontend shows a
-        calm, non-blocking hint with support resources when true; the
-        interview is not interrupted.
+        support hint. The transcript event also indicates whether the
+        current guide paused the interview.
       {"type": "sentence", "text": "...", "audio": "...base64 wav...", "kind": "...", "is_last": bool, "finished": bool}
         One per sentence, in speaking order. "kind" is "feedback",
         "question", or "closing" — see process_answer() — and is what lets
@@ -434,6 +517,9 @@ def chat_audio_endpoint():
         Sent instead of a "sentence" line if synthesizing one sentence
         fails; playback of anything already sent is unaffected.
     """
+    if interview.safety_pause_message and recorder.database_enabled and not recorder.session_id:
+        return jsonify({"error": "Bitte starten Sie zuerst das Interview."}), 409
+
     audio_file = request.files.get("audio")
     if not audio_file:
         return jsonify({"error": "No audio file uploaded."}), 400
@@ -449,8 +535,9 @@ def chat_audio_endpoint():
     if safety_flag:
         print("[safety] Stichwort in der Antwort der teilnehmenden Person erkannt — Hinweis wird eingeblendet.")
 
-    pieces = process_answer(transcript)
+    pieces = process_answer(transcript, safety_flag=safety_flag)
     finished = interview.is_finished()
+    paused = interview.safety_paused
     print(f"[interview] final response sent to browser: {' '.join(p['text'] for p in pieces)!r}")
 
     def generate():
@@ -460,7 +547,10 @@ def chat_audio_endpoint():
             return f"{time.time() - turn_start:.2f}s"
 
         print(f"[stream] transcript sent at +{elapsed()}")
-        yield json.dumps({"type": "transcript", "transcript": transcript, "safety_flag": safety_flag}) + "\n"
+        yield json.dumps({
+            "type": "transcript", "transcript": transcript,
+            "safety_flag": safety_flag or paused, "paused": paused,
+        }) + "\n"
 
         # Short pause appended after every sentence except the last, so
         # consecutive audio pieces played back-to-back in the browser still
@@ -503,7 +593,7 @@ def run_terminal_mode():
     """
     print("\U0001F916 Local Voice Assistant")
     print("\u2500" * 42)
-    selected_language = input("Which language should I use for transcription? (e.g. de, en, fr): ").strip().lower() or "en"
+    selected_language = input("Which language should I use for transcription? (e.g. de, en, fr): ").strip().lower() or args.language
 
     print(f"TTS voice: {_tts_voice}")
     print(f"LLM model: {args.model or ('gemma3' if args.provider == 'ollama' else 'MiniMax-M2.7')}")
@@ -515,7 +605,7 @@ def run_terminal_mode():
         os.makedirs("voices", exist_ok=True)
 
     response_count = 0
-    _start_new_session()
+    _start_new_session(study_mode="researcher_test")
 
     def speak(text: str):
         """
@@ -558,7 +648,7 @@ def run_terminal_mode():
         print(f"Assistant: {opening}")
         speak(opening)
 
-        while not interview.is_finished():
+        while not interview.is_finished() and not interview.safety_paused:
             input("\U0001F3A4 Press Enter to start recording your answer, then press Enter again to stop.")
 
             data_queue: Queue = Queue()
@@ -585,7 +675,8 @@ def run_terminal_mode():
             print(f"You: {answer_text}")
 
             print("Generating response...")
-            pieces = process_answer(answer_text)
+            safety_flag = safety_check.check_for_safety_concern(answer_text, selected_language)
+            pieces = process_answer(answer_text, safety_flag=safety_flag)
             combined = " ".join(p["text"] for p in pieces).strip()
 
             print(f"Assistant: {combined}")

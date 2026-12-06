@@ -17,31 +17,9 @@ Per the project's core principle "the LLM presents, it does not invent":
 question wording always comes from the YAML file. The Question Agent may
 explain or reformulate the CURRENT item, but never adds new items.
 
-Item fields (all optional except id/text — see the example guide's header):
-  id, text, criterion_id     as before
-  criterion                  human-readable description of what the item
-                             assesses (passed to the Judgment/Question Agents)
-  rating_scheme              "none" (default) or "scid5pd" (? / 0 / 1 / 2)
-  rating_anchor              the source's threshold anchor, e.g. what a "2"
-                             requires; only used with a rating scheme
-  probes                     source follow-up probes for this item (context
-                             for the Question Agent; not asked automatically)
-  max_clarifications         per-item clarification budget; falls back to the
-                             guide's default_max_clarifications (default 1).
-                             0 means "do not clarify, move on".
-  next_step                  id of the item that follows, or "END". Validated
-                             at load time. Missing = the next item in order.
-
-SCID-5-PD support (see study_content/interviews/scid5pd_de.yaml header):
-  criterion_code             source code, e.g. "PD27" (shared by questions of one criterion)
-  intro                      source introduction shown before the item
-  ask: false                 item not asked by the chatbot (observation /
-                             clinician-only / derived / same_as / gate);
-                             recorded automatically when reached
-  gate                       source-defined decision point:
-                             {criterion_codes, min_rated_2, if_met, if_not_met}
-  cannot_answer_moves_on     source rule "IF CAN'T ANSWER, MOVE ON"
-  safety_relevant            item concerns suicidality/self-harm (flag in record)
+Items may define a source page, a presentation intro, a clarification
+budget and an explicit successor. A non-interactive item records a
+clinician's review step or checks a negative-answer gate.
 
 Guide-level fields added for the agent workflow:
   default_max_clarifications  project rule, default 1
@@ -52,8 +30,18 @@ Guide-level fields added for the agent workflow:
 Used by: backend/app.py, backend/agents/interview_orchestrator.py.
 """
 import os
+import json
+from pathlib import Path
 import copy
+import re
+from collections import Counter
+from dataclasses import asdict
+
 import yaml
+
+from backend.agents.diagnosis_agent import (
+    BranchAdvisor, BranchContext, BranchProposal, DiagnosisAgent, ScreenCheck,
+)
 
 INTERVIEWS_DIR = os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "study_content", "interviews"
@@ -62,15 +50,16 @@ INTERVIEWS_DIR = os.path.join(
 # Value used by next_step to mark the end of the interview.
 END_MARKER = "END"
 
-# Rating schemes the application understands. "scid5pd" is the coding of
-# the SCID-5-PD (source-defined): ? = inadequate information, 0 = absent,
-# 1 = subthreshold, 2 = threshold.
-RATING_SCHEMES = {
-    "none": [],
-    "scid5pd": ["?", "0", "1", "2"],
-}
+_CURRENT_TIMEFRAME = re.compile(r"\b(?:im letzten Monat|aktuelle Episode)\b", re.IGNORECASE)
 
-# Fallback fixed texts (project-specific wording, not SCID). A guide can
+_GERMAN_MONTH = r"(?:Januar|Februar|März|April|Mai|Juni|Juli|August|September|Oktober|November|Dezember)"
+_GERMAN_DATE = rf"(?:[1-9]|[12]\d|3[01])\.\s+{_GERMAN_MONTH}(?:\s+\d{{4}})?"
+_EPISODE_DATE_RANGE = re.compile(
+    rf"(?:^|(?<=[.!?])\s+)((?:Diese|Die) (?:Phase|Periode|Episode) (?:dauerte|ging) vom "
+    rf"{_GERMAN_DATE} bis (?:zum )?{_GERMAN_DATE})(?=\.|\s*$)", re.IGNORECASE,
+)
+
+# Fallback fixed texts. A guide can
 # override any of them under "interaction_messages". They are deliberately
 # fixed rather than LLM-generated so that a refusal can never be answered
 # with persuasion, and so that they still work when the model fails.
@@ -105,9 +94,26 @@ DEFAULT_SKIP_PHRASES = {
         "nächste frage",
         "weiter",
         "keine angabe",
+        "diese frage nicht beantworten",
+        "die frage nicht beantworten",
+        "das nicht beantworten",
+        "darauf nicht antworten",
+        "darüber nicht sprechen",
+        "diese frage möchte ich nicht beantworten",
+        "diese frage will ich nicht beantworten",
+        "darauf möchte ich nicht antworten",
+        "darauf will ich nicht antworten",
+        "das möchte ich nicht beantworten",
+        "darüber möchte ich nicht sprechen",
     ],
     "en": ["skip", "skip this", "skip this question", "next question", "pass"],
 }
+
+
+def explicit_yes_no(answer: str) -> str | None:
+    """Recognize standalone German yes/no answers without inferring meaning."""
+    normalized = answer.strip().rstrip(".!?").strip().casefold()
+    return normalized if normalized in {"ja", "nein"} else None
 
 
 class GuideConfigError(ValueError):
@@ -118,18 +124,18 @@ class GuideConfigError(ValueError):
 class InterviewGuide:
     """Tracks one participant's progress through one interview guide file."""
 
-    def __init__(self, guide_filename: str):
+    def __init__(self, guide_filename: str, *, shadow_branch_agent: BranchAdvisor | None = None):
         """
         Load a guide file, flatten its items into one ordered list and
         validate the configured transitions.
 
         Args:
             guide_filename: File name inside study_content/interviews/,
-                e.g. "depression_scid_example.yaml".
+                e.g. "diamond_mood_de.yaml".
+            shadow_branch_agent: Optional comparison adapter for prepared test runs.
 
         Raises:
-            GuideConfigError: if an item has no question text (e.g. an
-                unfilled SCID template) or a next_step target does not exist.
+            GuideConfigError: if an item has no question text or a next_step target does not exist.
         """
         path = os.path.join(INTERVIEWS_DIR, guide_filename)
         with open(path, "r", encoding="utf-8") as f:
@@ -143,26 +149,39 @@ class InterviewGuide:
         # Optional metadata for future interview-guide formats.
         # Defaults preserve compatibility with existing YAML files.
         self.guide_version = data.get("guide_version", "1.0")
+        self._diagnosis_agent = DiagnosisAgent()
+        self._shadow_branch_agent = shadow_branch_agent
+        self.clinical_reviewer = None
         self.language = data.get("language", "de")
         self.interview_type = data.get("interview_type", "structured")
         self.navigation_mode = data.get("navigation_mode", "sequential")
+        self.evidence_screening = self.navigation_mode == "evidence_screening"
+        self.evidence_scope = data.get("evidence_scope", "guide")
+        self.literal_delivery = data.get("literal_delivery") is True
+        self.source_bound_followups = bool(data.get("source_bound_followups", False))
         #emsag 18.10.2026 extra changes:
 
-        # Content provenance label (e.g. "team-written mock, NOT SCID").
-        # Copied into every session record so that results from mock content
-        # can never be mistaken for SCID results.
+        if self.guide_id == "diamond_mood_de" and self.guide_version.startswith("1.5.02-v13."):
+            if not (self.literal_delivery and self.source_bound_followups and self.evidence_screening):
+                raise GuideConfigError("V13 requires literal wording, source-bound follow-ups and evidence screening.")
+
         self.content_source = data.get("content_source", "unspecified")
 
         self.framing_message = (data.get("framing_message") or "").strip()
         self.closing_message = (data.get("closing_message") or "").strip()
 
-        # Project rule (not a SCID rule): one clarification/reformulation
+        self.safety_pause_message = (data.get("safety_pause_message") or "").strip()
+
+        # Project rule: one clarification/reformulation
         # attempt per item unless the guide says otherwise.
         self.default_max_clarifications = max(0, int(data.get("default_max_clarifications", 1)))
 
         lang = self.language if self.language in DEFAULT_MESSAGES else "de"
         self.messages = dict(DEFAULT_MESSAGES[lang])
         self.messages.update(data.get("interaction_messages") or {})
+        alternatives = data.get("acknowledgement_alternatives") or []
+        self._acknowledgements = [self.messages["acknowledge"]]
+        self._acknowledgements.extend(alternatives)
         phrases = data.get("skip_phrases") or DEFAULT_SKIP_PHRASES.get(lang, [])
         self.skip_phrases = [str(p).strip().lower() for p in phrases if str(p).strip()]
 
@@ -177,20 +196,21 @@ class InterviewGuide:
                         f"Item {question.get('id')!r} in {guide_filename} has no question text. "
                         "Template items must be filled from the licensed source before use."
                     )
-                rating_scheme = question.get("rating_scheme", data.get("rating_scheme", "none")) or "none"
-                if rating_scheme not in RATING_SCHEMES:
-                    raise GuideConfigError(
-                        f"Item {question.get('id')!r}: unknown rating_scheme {rating_scheme!r}."
-                    )
                 self.questions.append({
                     "id": question["id"],
                     "text": text,
                     "section_title": section_title,
+                    "episode_scope": section.get("episode_scope"),
+                    "episode_label": (section.get("episode_label") or "").strip(),
+                    "date_range_from": question.get("date_range_from"),
+                    "compares_with_baseline": bool(question.get("compares_with_baseline", False)),
+                    "explicit_current_timeframe": bool(_CURRENT_TIMEFRAME.search(text)),
+                    "optional_followup_answered_by": question.get("optional_followup_answered_by"),
+                    "direct_distress_degree": bool(question.get("direct_distress_degree", False)),
                     # Legacy single-follow-up switch (kept for compatibility;
                     # the agent workflow uses the clarification budget below).
                     "allow_followup": bool(question.get("allow_followup", False)),
 
-                    # EMSAG 18.10.2026 Optional fields for future SCID-compatible guides.
                     "criterion_id": question.get("criterion_id", question["id"]),
                     # Clarification is allowed by default; the budget decides
                     # how often (max_clarifications: 0 disables it).
@@ -198,38 +218,30 @@ class InterviewGuide:
                     "max_clarifications": max(0, int(question.get(
                         "max_clarifications", self.default_max_clarifications))),
                     "next_step": question.get("next_step"),
-                    # EMSAG 18.10.2026 Optional fields for future SCID-compatible guides.
 
                     "criterion": (question.get("criterion") or "").strip(),
-                    "rating_scheme": rating_scheme,
-                    "rating_anchor": (question.get("rating_anchor") or "").strip(),
                     "probes": [str(p).strip() for p in (question.get("probes") or []) if str(p).strip()],
+                    "clarification_text": (question.get("clarification_text") or "").strip(),
 
-                    # --- SCID-5-PD support -------------------------------------
-                    # Source criterion code (e.g. "PD27"); several questions can
-                    # share one code when the source asks several questions
-                    # for one criterion.
                     "criterion_code": question.get("criterion_code"),
                     # Source introduction sentence shown once before the item.
                     "intro": (question.get("intro") or "").strip(),
-                    # ask: false = item is NOT asked by the chatbot (observation
-                    # items, clinician-only exclusion criteria, derived ratings,
-                    # source decision points). It is processed automatically
-                    # when reached, see _process_non_interactive().
                     "ask": ask,
                     "not_asked_reason": question.get("not_asked_reason"),
                     "note": (question.get("note") or "").strip(),
-                    "same_as": question.get("same_as"),
-                    "derived_any_rated_2_of": list(question.get("derived_any_rated_2_of") or []),
-                    "gate": question.get("gate"),
-                    # Source rule "IF CAN'T ANSWER, MOVE ON" for this item.
-                    "cannot_answer_moves_on": bool(question.get("cannot_answer_moves_on", False)),
+                    "negative_answer_gate": question.get("negative_answer_gate"),
+                    "answer_gate": question.get("answer_gate"),
+                    "binary_screen": bool(question.get("binary_screen", False)),
+                    "evidence_screen": self.evidence_screening,
+                    "unless_screen_no": question.get("unless_screen_no"),
+                    "screen_group": question.get("screen_group"),
+                    "text_source": question.get("text_source"),
+                    "intro_source": question.get("intro_source"),
+                    "clarification_source": question.get("clarification_source"),
+                    "source_page": question.get("source_page"),
                     # Item touches suicidality/self-harm: flagged in the record
                     # for the clinician (the keyword safety check runs anyway).
                     "safety_relevant": bool(question.get("safety_relevant", False)),
-                    # General guidance for ratings (e.g. SCID-5-PD p. 5-6),
-                    # given to the Judgment Agent for rated items.
-                    "rating_guidance": (data.get("rating_guidance") or "").strip(),
                 })
 
         # Transitions are validated once at load time so that a typo in
@@ -238,30 +250,92 @@ class InterviewGuide:
         self._index_by_id = {q["id"]: i for i, q in enumerate(self.questions)}
         if len(self._index_by_id) != len(self.questions):
             raise GuideConfigError(f"Duplicate item ids in {guide_filename}.")
-        for q in self.questions:
+        def display_key(item: dict) -> str:
+            return " ".join(f"{item['intro']} {item['text']}".split())
+
+        repeated_texts = Counter(display_key(q) for q in self.questions if q["ask"])
+        for i, q in enumerate(self.questions):
+            q["repeat_in_other_items"] = repeated_texts[display_key(q)] > 1
+            if q["direct_distress_degree"] and (q["binary_screen"] or q["safety_relevant"] or not q["ask"]):
+                raise GuideConfigError(f"Invalid direct distress configuration for {q['id']!r}.")
+            if source := q["date_range_from"]:
+                preceding = self.questions[i - 1] if i else None
+                if (
+                    not q["ask"] or q["binary_screen"] or q["safety_relevant"]
+                    or not q["episode_scope"] or not preceding or preceding["id"] != source
+                    or preceding["episode_scope"] != q["episode_scope"]
+                ):
+                    raise GuideConfigError(f"Invalid date range source for {q['id']!r}.")
+            if earlier := q["optional_followup_answered_by"]:
+                if not (self.literal_delivery and self.evidence_screening and q["ask"] and q["binary_screen"]):
+                    raise GuideConfigError(f"Invalid optional follow-up {q['id']!r}.")
+                self._validate_screen_sources(q, [earlier])
+                original = self.questions[self._index_by_id[earlier]]
+                if (q["source_page"], q["text"]) != (original["source_page"], original["text"]):
+                    raise GuideConfigError(f"Optional follow-up {q['id']!r} has a different source question.")
+            if q["unless_screen_no"] is not None:
+                if not self.evidence_screening or not (q["ask"] and q["binary_screen"]):
+                    raise GuideConfigError(f"Invalid conditional screen {q['id']!r}.")
+                self._validate_screen_sources(q, [q["unless_screen_no"]])
+            if q["screen_group"] is not None:
+                if not self.evidence_screening or q["ask"] or not q["binary_screen"]:
+                    raise GuideConfigError(f"Invalid screen group {q['id']!r}.")
+                self._validate_screen_sources(q, q["screen_group"])
             target = q["next_step"]
             if target not in (None, END_MARKER) and target not in self._index_by_id:
                 raise GuideConfigError(
                     f"Item {q['id']!r}: next_step {target!r} does not exist in {guide_filename}."
                 )
-            gate = q["gate"]
-            if gate:
-                for key in ("if_met", "if_not_met"):
-                    if gate.get(key) not in (END_MARKER,) and gate.get(key) not in self._index_by_id:
-                        raise GuideConfigError(
-                            f"Gate {q['id']!r}: {key} target {gate.get(key)!r} does not exist.")
-                if not gate.get("criterion_codes") or int(gate.get("min_rated_2", 0)) < 1:
-                    raise GuideConfigError(f"Gate {q['id']!r} needs criterion_codes and min_rated_2.")
-            if q["same_as"] and q["same_as"] not in self._index_by_id:
-                raise GuideConfigError(f"Item {q['id']!r}: same_as {q['same_as']!r} does not exist.")
-        
-        # EMSAG: 02.11.2026
-        # Preserve the original SCID question configuration.
-        # Temporary participant-specific changes must not affect later sessions.
+            negative_gate = q["negative_answer_gate"]
+            answer_gate = q["answer_gate"]
+            if negative_gate is not None:
+                if answer_gate is not None or not isinstance(negative_gate, dict):
+                    raise GuideConfigError(f"Invalid negative answer gate {q['id']!r}.")
+                sources = negative_gate.get("items")
+                if not isinstance(sources, list):
+                    raise GuideConfigError(f"Negative answer gate {q['id']!r} needs a list of screens.")
+                self._validate_answer_gate(q, sources, negative_gate.get("if_all_no"))
+            if answer_gate is not None:
+                required = answer_gate.get("requires") if isinstance(answer_gate, dict) else None
+                if not isinstance(required, dict) or any(
+                    answer not in ("ja", "nein") for answer in required.values()
+                ):
+                    raise GuideConfigError(f"Answer gate {q['id']!r} needs required ja/nein answers.")
+                self._validate_answer_gate(q, list(required), answer_gate.get("otherwise"))
+        if self.literal_delivery:
+            register_path = Path(__file__).resolve().parents[1] / "study_content" / "diamond_source_register.json"
+            register = json.loads(register_path.read_text(encoding="utf-8"))
+            actual = {q["id"]: {"page": q["source_page"], "question": q["text"],
+                                "intro": q["intro"] if q["intro_source"] == "pdf" else "",
+                                "probes": q["probes"]}
+                      for q in self.questions if q["ask"] and q["text_source"] != "study_control"}
+            controls = {q["id"]: q["text"] for q in self.questions if q["text_source"] == "study_control"}
+            if actual != register["items"] or controls != register["study_controls"]:
+                raise GuideConfigError("Clinical wording or study control differs from the V13 reference.")
         self._original_questions = copy.deepcopy(self.questions)
-        # EMSAG: 02.11.2026
 
         self.reset()
+        self.opening_question = self.current_question()
+
+    def _validate_answer_gate(self, item: dict, sources: list, target: str | None) -> None:
+        index = self._index_by_id[item["id"]]
+        if item["ask"]:
+            raise GuideConfigError(f"Answer gate {item['id']!r} must be a non-interactive item.")
+        self._validate_screen_sources(item, sources)
+        if target != END_MARKER and (
+            not isinstance(target, str) or self._index_by_id.get(target, -1) <= index
+        ):
+            raise GuideConfigError(f"Answer gate {item['id']!r} needs a later target or END.")
+
+    def _validate_screen_sources(self, item: dict, sources: list) -> None:
+        index = self._index_by_id[item["id"]]
+        if not isinstance(sources, list) or not sources or any(
+            not isinstance(source, str)
+            or self._index_by_id.get(source, index) >= index
+            or not self.questions[self._index_by_id[source]]["binary_screen"]
+            for source in sources
+        ):
+            raise GuideConfigError(f"Routing item {item['id']!r} needs earlier binary screens.")
 
     # ------------------------------------------------------------------
     # Current position
@@ -321,33 +395,72 @@ class InterviewGuide:
     def _skip_non_interactive(self) -> None:
         """Record and pass over consecutive non-interactive items."""
         guard = 0
+        answers = None
 
-        while self.current_question() is not None and not self.current_question()["ask"]:
-            item = self.current_question()
+        while item := self.current_question():
+            if self.literal_delivery and item["id"] == "D_PREVIOUS_EPISODE_COUNT":
+                if any(record["item_id"] == "D_EPISODE_COUNT" for record in self.records):
+                    self.records.append(dict(item_id=item["id"], status="not_asked", source_page=45,
+                                             not_asked_reason="episode_count_already_presented"))
+                    self._current_index += 1
+                    self._reset_item_state()
+                    continue
+            if self.literal_delivery and item["id"] == "D_CHRONIC_COMPARISON":
+                eligible = None
+                if self.clinical_reviewer and self._screen_answers().get("D_LOW_MOOD") != "nein":
+                    eligible = self.clinical_reviewer(45, 0, "Ist eine anhaltende depressive Störung diagnostiziert?", self.records)
+                if eligible != "ja":
+                    self.records.append(dict(item_id=item["id"], status="not_asked", source_page=45,
+                                             not_asked_reason="conditional_question", prerequisite=eligible or "unconfirmed"))
+                    self._current_index += 1
+                    self._reset_item_state()
+                    continue
+            earlier = item["optional_followup_answered_by"]
+            if earlier and self._screen_answers().get(earlier) in ("ja", "nein"):
+                record = {
+                    "item_id": item["id"],
+                    "criterion_id": item["criterion_id"],
+                    "criterion_code": item["criterion_code"],
+                    "source_page": item["source_page"],
+                    "status": "not_asked",
+                    "not_asked_reason": "optional_followup_already_answered",
+                    "answered_by": earlier,
+                }
+                # The earlier episode's printed decision still runs using its own evidence.
+                # The current-period answer is never copied as an earlier-episode judgment.
+                self.records.append(record)
+                target = self._apply_printed_decision(item, record, self._successor_of(item))
+                self._current_index = self._index_by_id[target] if target else len(self.questions)
+                self._reset_item_state()
+                continue
+            source = item["unless_screen_no"]
+            if item["ask"] and (evidence := self._covered_date_range(item)):
+                self.records.append({
+                    "item_id": item["id"],
+                    "criterion_id": item["criterion_id"],
+                    "criterion_code": item["criterion_code"],
+                    "question": item["text"],
+                    "source_page": item["source_page"],
+                    "status": "not_asked",
+                    "not_asked_reason": "date_range_already_answered",
+                    "reused_evidence": evidence,
+                })
+                target = self._successor_of(item)
+                self._current_index = self._index_by_id[target] if target else len(self.questions)
+                self._reset_item_state()
+                continue
+            if item["ask"] and not source:
+                break
+            needs_answers = source or item["screen_group"] or item["negative_answer_gate"] or item["answer_gate"]
+            if answers is None and needs_answers:
+                answers = self._screen_answers()
+            if item["ask"] and (answers or {}).get(source) != "nein":
+                break
 
-            # EMSAG: 02.11.2026
-            # Reuse Q44's question presentation when SZD_A5 was not assessed
-            # under Schizotypal PD. Keep SZD_A5's own criterion identity.
-            if item.get("same_as"):
-                source_id = item["same_as"]
-                source_record = next(
-                    (r for r in self.records if r.get("item_id") == source_id),
-                    None,
-                )
-
-                if not source_record or source_record.get("status") != "answered":
-                    source_item = self.questions[self._index_by_id[source_id]]
-
-                    item["ask"] = True
-                    item["text"] = source_item["text"]
-                    item["intro"] = source_item.get("intro", "")
-                    item["probes"] = list(source_item.get("probes", []))
-                    item["rating_anchor"] = source_item.get("rating_anchor", "")
-                    item["rating_scheme"] = source_item.get("rating_scheme", "scid5pd")
-                    break
-
-            record, target = self._process_non_interactive(item)
+            record, target = self._process_non_interactive(item, answers or {})
             self.records.append(record)
+            if answers is not None and record.get("screen_answer") in ("ja", "nein"):
+                answers[record["item_id"]] = record["screen_answer"]
             self._current_index = self._index_by_id[target] if target else len(self.questions)
             self._reset_item_state()
 
@@ -365,32 +478,21 @@ class InterviewGuide:
         nxt = self._index_by_id[item["id"]] + 1
         return self.questions[nxt]["id"] if nxt < len(self.questions) else None
 
-    def criterion_has_rating_2(self, criterion_code: str) -> bool:
-        """
-        True if any answered question recorded for criterion_code has a
-        provisional rating of "2". Several SCID questions can belong to one
-        criterion; the criterion is treated as "2" if one of its questions
-        established the threshold ("?" and skipped items never count).
-        """
-        for rec in self.records:
-            if rec.get("criterion_code") == criterion_code and rec.get("status") == "answered":
-                if (rec.get("provisional_rating") or {}).get("value") == "2":
-                    return True
-        return False
+    def _screen_answers(self) -> dict:
+        if self.evidence_screening:
+            return {
+                record["item_id"]: record["screen_answer"]
+                for record in self.records
+                if record.get("screen_answer") in ("ja", "nein")
+            }
+        return {
+            record["item_id"]: explicit_yes_no(record["turns"][0]["answer"])
+            for record in self.records
+            if record["status"] == "answered" and len(record.get("turns", [])) == 1
+        }
 
-    def _process_non_interactive(self, item: dict) -> tuple[dict, str | None]:
-        """
-        Build the record for an item the chatbot does not ask and return
-        (record, next item id).
-
-        * gate: SOURCE-DEFINED decision point (e.g. SCID-5-PD Antisocial PD
-        "at least two Conduct Disorder criteria rated 2"). Evaluated on the
-        PROVISIONAL chatbot ratings; the counted criteria are stored in the
-        record so the clinician can verify the routing.
-        * derived: rating derived from other criteria as stated in the source.
-        * same_as / observation / clinician: recorded as
-        "not assessed by chatbot – clinician rating required".
-        """
+    def _process_non_interactive(self, item: dict, answers: dict) -> tuple[dict, str | None]:
+        """Record a routing gate or a clinician review item."""
         record = {
             "item_id": item["id"],
             "criterion_id": item.get("criterion_id"),
@@ -400,57 +502,127 @@ class InterviewGuide:
             "not_asked_reason": item.get("not_asked_reason"),
             "note": item.get("note"),
         }
-        gate = item.get("gate")
-        if gate:
-            codes = gate["criterion_codes"]
-            rated_2 = [c for c in codes if self.criterion_has_rating_2(c)]
-            met = len(rated_2) >= int(gate["min_rated_2"])
-            target = gate["if_met"] if met else gate["if_not_met"]
-            record.update({
-                "status": "gate",
-                "gate_met": met,
-                "criteria_rated_2": rated_2,
-                "min_rated_2": int(gate["min_rated_2"]),
-                "routed_to": target,
-                "note": ("Source-defined routing evaluated on PROVISIONAL chatbot ratings "
-                        "('?' counts as not '2'); clinician to verify."),
-            })
-            return record, (None if target == END_MARKER else target)
+        if item.get("source_page") is not None:
+            record["source_page"] = item["source_page"]
 
-        if item.get("derived_any_rated_2_of"):
-            sources = item["derived_any_rated_2_of"]
-            hit = [c for c in sources if self.criterion_has_rating_2(c)]
-            record["status"] = "derived"
-            record["provisional_rating"] = {
-                "value": "2" if hit else "?", "scheme": "scid5pd",
-                "label": "provisional – for clinician review",
-                "derived_from": sources, "rated_2": hit,
-            }
-        elif item.get("rating_scheme", "none") != "none":
-            record["provisional_rating"] = {"value": "?", "scheme": item["rating_scheme"],
-                                            "label": "not assessed by chatbot – clinician rating required"}
-        if item.get("same_as"):
-            source_id = item["same_as"]
-            source_record = next(
-                (r for r in self.records if r.get("item_id") == source_id),
-                None,
+        if self.literal_delivery and item.get("not_asked_reason") == "clinical_review":
+            from agents.printed_routes import clinician_review
+            record.update(clinician_review(item["id"], self.records, self.clinical_reviewer))
+        target = self._successor_of(item)
+        if item["ask"]:
+            record.update(
+                not_asked_reason="earlier_screen_negative",
+                screen_answer="nein",
+                screen_answer_from=item["unless_screen_no"],
             )
+        elif group := item["screen_group"]:
+            inputs = {screen: answers.get(screen) for screen in group}
+            checked = inputs.values()
+            answer = None
+            if "ja" in checked:
+                answer = "ja"
+            elif all(value == "nein" for value in checked):
+                answer = "nein"
+            record.update(status="screen_group", screen_answer=answer, screen_inputs=inputs)
 
-            if source_record and source_record.get("status") == "answered":
-                record["status"] = "reused"
-                record["same_as"] = source_id
-                record["provisional_rating"] = source_record.get("provisional_rating")
-                record["evidence_quote"] = source_record.get("evidence_quote")
-                record["note"] = "Reused from previously assessed SCID item."
+        negative_gate = item.get("negative_answer_gate")
+        answer_gate = item.get("answer_gate")
+        if negative_gate or answer_gate:
+            required = (
+                {source: "nein" for source in negative_gate["items"]}
+                if negative_gate else answer_gate["requires"]
+            )
+            context = BranchContext(
+                guide_id=self.guide_id,
+                guide_version=self.guide_version,
+                rule_id=item["id"],
+                source_page=item.get("source_page"),
+                checks=tuple(ScreenCheck(source, expected, answers.get(source)) for source, expected in required.items()),
+                on_match=negative_gate["if_all_no"] if negative_gate else target,
+                on_mismatch=answer_gate["otherwise"] if answer_gate else target,
+            )
+            proposal = self._diagnosis_agent.propose(context)
+            if not isinstance(proposal, BranchProposal) or not proposal.applies_to(context):
+                raise GuideConfigError(f"Invalid proposal for guide rule {item['id']!r}.")
 
-        return record, self._successor_of(item)
+            met = proposal.condition_met
+            target = context.on_match if met else context.on_mismatch
+            branch = {
+                "rule_id": proposal.rule_id,
+                "origin": "project_yaml",
+                "checks": [asdict(check) for check in context.checks],
+            }
+            if self._shadow_branch_agent is not None:
+                branch["comparison"] = self._compare_branch(context, proposal)
+            record.update(status="gate", gate_met=met, routed_to=target, branch=branch)
+        return record, None if target == END_MARKER else target
+
+    def _compare_branch(self, context: BranchContext, executed: BranchProposal) -> dict:
+        """Record another module's advice without using it for navigation."""
+        try:
+            alternative = self._shadow_branch_agent.propose(context)
+        except Exception as exc:
+            return {"status": "error", "error_type": type(exc).__name__}
+        if alternative is None:
+            return {"status": "abstained"}
+        if not isinstance(alternative, BranchProposal) or not alternative.applies_to(context):
+            return {"status": "invalid"}
+        return {
+            "status": "agreed" if alternative.condition_met == executed.condition_met else "differed",
+            "condition_met": alternative.condition_met,
+        }
 
     def presentation_text(self, item: dict | None = None) -> str:
         """Text shown when an item is first presented: optional source intro + question."""
         item = item or self.current_question()
         if item is None:
             return ""
-        return f"{item['intro']} {item['text']}".strip() if item.get("intro") else item["text"]
+        if self.literal_delivery:
+            intro = item["intro"] if item["intro_source"] == "pdf" else ""
+            return " ".join(filter(None, (intro, item["text"])))
+        label = item["episode_label"] if item["repeat_in_other_items"] else ""
+        return " ".join(part for part in (label, item["intro"], item["text"]) if part)
+
+    def _covered_date_range(self, item: dict) -> dict | None:
+        """Reuse only an explicit date range for the immediately preceding matching episode."""
+        if not item["date_range_from"] or not self.records:
+            return None
+        record = self.records[-1]
+        if record["item_id"] != item["date_range_from"] or record["status"] != "answered":
+            return None
+        turns = record["turns"]
+        answer = turns[-1]["answer"] if turns else ""
+        match = _EPISODE_DATE_RANGE.search(answer.strip())
+        if match and len(re.findall(_GERMAN_DATE, answer, re.IGNORECASE)) == 2:
+            return {"item_id": record["item_id"], "turn": len(turns), "quote": match[1]}
+        return None
+
+    @staticmethod
+    def episode_label(item: dict) -> str:
+        """Frame the question by its explicit timeframe before falling back to section context."""
+        if item["explicit_current_timeframe"] and (item["episode_scope"] or "").endswith("_previous"):
+            return "Jetzt geht es um den letzten Monat."
+        return item["episode_label"]
+
+    def episode_context(self, item: dict) -> str:
+        """Supply bounded evidence from earlier items within this interview episode."""
+        scope = item["episode_scope"]
+        if not scope:
+            return ""
+        label = self.episode_label(item)
+        if label != item["episode_label"]:
+            return label
+        evidence = []
+        for record in self.records:
+            original = self.questions[self._index_by_id[record["item_id"]]]
+            if original["episode_scope"] != scope or original["safety_relevant"]:
+                continue
+            quote = record.get("reused_evidence", {}).get("quote")
+            if record["status"] == "answered":
+                quote = record.get("judgment", {}).get("evidence_quote")
+            if quote and 1 <= len(quote) <= 360:
+                evidence.append(f"{original['id']}: {quote}")
+        return "\n".join([item["episode_label"], *evidence[:2], *evidence[max(2, len(evidence) - 3):]])
 
     def _reset_item_state(self) -> None:
         """Clear everything that belongs to the current item only."""
@@ -470,7 +642,9 @@ class InterviewGuide:
         # EMSAG: Track unsuccessful attempts separately by response type.
         self._interaction_counts = {
                 "redirect": 0,
+                "unclear": 0,
                 "clarify": 0,
+                "rephrase": 0,
                 "gentle": 0,
     }
 
@@ -582,19 +756,43 @@ class InterviewGuide:
             The new current item or None at the end.
         """
         self.records.append(record)
+        next_item_id = self._apply_printed_decision(self.current_question(), record, next_item_id)
         return self._move_to(next_item_id)
+
+    def _apply_printed_decision(self, item: dict, record: dict, next_item_id: str | None) -> str | None:
+        if self.literal_delivery:
+            from agents.printed_routes import printed_successor
+
+            next_item_id, review = printed_successor(item, self.records, next_item_id, self.clinical_reviewer)
+            if review:
+                record["printed_decision"] = dict(review, destination=next_item_id)
+        return next_item_id
+
+    def next_acknowledgement(self, candidate: str = "") -> str:
+        """Rotate through the guide's feedback phrases within this interview."""
+        if candidate and candidate.casefold() not in self._recent_acknowledgements:
+            text = candidate
+        else:
+            for _ in self._acknowledgements:
+                text = self._acknowledgements[self._acknowledgement_index]
+                self._acknowledgement_index = (self._acknowledgement_index + 1) % len(self._acknowledgements)
+                if text.casefold() not in self._recent_acknowledgements:
+                    break
+        self._recent_acknowledgements = [*self._recent_acknowledgements[-2:], text.casefold()]
+        return text
 
     def reset(self) -> None:
         """Start a clean interview using the original guide configuration."""
 
-        # EMSAG: 02.11.2026
         # Restore the original question configuration before starting a new
-        # participant session. This prevents temporary SZD_A5 changes from
-        # carrying over to subsequent participants.
+        # participant session.
         self.questions = copy.deepcopy(self._original_questions)
 
         self._current_index = 0
+        self._acknowledgement_index = 0
+        self._recent_acknowledgements: list[str] = []
         self.records: list[dict] = []
         self.paused = False
+        self.safety_paused = False
         self._reset_item_state()
         self._skip_non_interactive()

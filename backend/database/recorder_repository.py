@@ -37,17 +37,60 @@ def _parse_datetime(value: str | None) -> datetime:
 
     return parsed
 
-
 def create_interview_session(
     guide,
     participant_code: str | None = None,
     historical_retrieval_consent: bool = False,
+    *,
+    research_consent: bool = False,
+    research_consent_at: str | datetime | None = None,
+    consent_version: str | None = None,
+    audio_consent: bool = False,
+    experimental_condition: str | None = None,
+    study_mode: str = "real_participant",
 ) -> tuple[str, str, str, str | None]:
     """
-    Reuse an existing participant when a valid code is supplied.
-    Generate a new reusable code when no code is supplied.
-    Always create a new interview session.
+    Create a real research participant and interview session.
+
+    Consent is validated before any participant/session data is inserted.
+    Participant and session creation happen in one database transaction.
     """
+
+    # Only real, explicitly consented participants may enter research tables.
+    if study_mode != "real_participant":
+        raise ValueError(
+            "Only real_participant sessions may be stored in the research database."
+        )
+
+    if research_consent is not True:
+        raise ValueError("Explicit research consent is required.")
+
+    if not isinstance(consent_version, str) or not consent_version.strip():
+        raise ValueError("A valid consent version is required.")
+
+    if type(audio_consent) is not bool:
+        raise ValueError("Audio consent must be explicitly true or false.")
+
+    if type(historical_retrieval_consent) is not bool:
+        raise ValueError("Historical retrieval consent must be explicitly true or false.")
+
+    if (
+        isinstance(experimental_condition, str)
+        and experimental_condition.lower().endswith("_speech")
+        and audio_consent is not True
+    ):
+        raise ValueError("Audio consent is required for speech conditions.")
+
+    if research_consent_at is None:
+        consent_timestamp = datetime.now(timezone.utc)
+    elif isinstance(research_consent_at, str):
+        consent_timestamp = _parse_datetime(research_consent_at)
+    elif isinstance(research_consent_at, datetime):
+        consent_timestamp = research_consent_at
+        if consent_timestamp.tzinfo is None:
+            consent_timestamp = consent_timestamp.replace(tzinfo=timezone.utc)
+    else:
+        raise ValueError("Invalid research consent timestamp.")
 
     with SessionLocal() as db:
         try:
@@ -56,7 +99,6 @@ def create_interview_session(
             code_hash = None
 
             secret = os.getenv("PARTICIPANT_CODE_SECRET")
-
             if not secret:
                 raise RuntimeError(
                     "PARTICIPANT_CODE_SECRET is not configured."
@@ -86,7 +128,6 @@ def create_interview_session(
                     raise ValueError(
                         "Invalid participant code. Please check your code."
                     )
-
             else:
                 generated_code = (
                     f"MAGI-{uuid.uuid4().hex[:4].upper()}-"
@@ -99,13 +140,10 @@ def create_interview_session(
                     hashlib.sha256,
                 ).hexdigest()
 
-                pseudonym = f"P-{uuid.uuid4().hex[:8].upper()}"
-
                 participant = Participant(
-                    pseudonym=pseudonym,
+                    pseudonym=f"P-{uuid.uuid4().hex[:8].upper()}",
                     participant_code_hash=code_hash,
                 )
-
                 db.add(participant)
                 db.flush()
 
@@ -115,6 +153,12 @@ def create_interview_session(
                 guide_version=guide.guide_version,
                 status="in_progress",
                 historical_retrieval_consent=historical_retrieval_consent,
+                research_consent=True,
+                research_consent_at=consent_timestamp,
+                consent_version=consent_version.strip(),
+                audio_consent=audio_consent,
+                experimental_condition=experimental_condition,
+                study_mode="real_participant",
             )
 
             db.add(interview_session)
@@ -241,11 +285,11 @@ def _save_turns(db, session_id: str, item_id: str, turns: list[dict]) -> None:
         )
         db.merge(participant_turn)
 
-
 def save_session_snapshot(
     session_id: str,
     guide,
     system_events: list[dict],
+    metadata: dict | None = None,
 ) -> None:
     """Persist the current interview state in one database transaction."""
 
@@ -255,6 +299,30 @@ def save_session_snapshot(
 
             if interview_session is None:
                 raise ValueError(f"Interview session not found: {session_id}")
+
+            # Persist research and experimental session metadata.
+            metadata_fields = (
+                "research_consent",
+                "research_consent_at",
+                "consent_version",
+                "audio_consent",
+                "experimental_condition",
+                "study_mode",
+                "model_name",
+                "model_provider",
+                "model_temperature",
+                "prompt_version",
+                "application_version",
+            )
+
+            for field in metadata_fields:
+                if metadata is not None and field in metadata:
+                    value = metadata[field]
+
+                    if field == "research_consent_at" and isinstance(value, str):
+                        value = _parse_datetime(value) if value else None
+
+                    setattr(interview_session, field, value)
 
             interview_session.status = (
                 "completed" if guide.is_finished()

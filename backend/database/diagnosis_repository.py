@@ -1,6 +1,6 @@
 
 # EMSAG: 03.11.2026
-# Retrieve current and explicitly authorized historical SCID evidence without modifying interview records.
+# Retrieve current and explicitly authorized historical evidence without modifying interview records.
 
 from backend.database.connection import SessionLocal
 from backend.database.models import (
@@ -85,7 +85,7 @@ class DiagnosisEvidenceRepository:
                     InterviewSession.guide_id
                     == current_session.guide_id,
                     # EMSAG: 03.11.2026
-                    # Prevent evidence from different SCID guide versions from being mixed.
+                    # Prevent evidence from different guide versions from being mixed.
                     InterviewSession.guide_version == current_session.guide_version,
                 )
                 .all()

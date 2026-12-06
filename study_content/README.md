@@ -14,9 +14,8 @@ this file.
 
 - **`interviews/`** — the interview guides: all questions, in order, plus
   the framing message shown at the start and the closing message shown at
-  the end. `depression_scid_example.yaml` is a working example; copy it to
-  create your own guide. Which guide is active is set in
-  `study_settings.yaml` (`interview_guide`). See `interviews/README.md`.
+  the end. `diamond_mood_de.yaml` contains the DIAMOND-G interview.
+  See `interviews/README.md` for its structure.
 
 - **`prompts/`** — the behavior instructions given to the language model
   (how it should phrase feedback, whether it may ask one follow-up

@@ -5,7 +5,7 @@
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, String
+from sqlalchemy import Boolean, DateTime, Float, ForeignKey, String
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from backend.database.base import Base
@@ -49,6 +49,64 @@ class InterviewSession(Base):
         Boolean,
         default=False,
         nullable=False,
+    )
+
+    # Research consent and experimental session metadata
+    research_consent: Mapped[bool] = mapped_column(
+        Boolean,
+        default=False,
+        nullable=False,
+    )
+
+    research_consent_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+
+    consent_version: Mapped[str | None] = mapped_column(
+        String(50),
+        nullable=True,
+    )
+
+    audio_consent: Mapped[bool] = mapped_column(
+        Boolean,
+        default=False,
+        nullable=False,
+    )
+
+    experimental_condition: Mapped[str | None] = mapped_column(
+        String(100),
+        nullable=True,
+    )
+
+    study_mode: Mapped[str | None] = mapped_column(
+        String(20),
+        nullable=True,
+    )
+
+    model_name: Mapped[str | None] = mapped_column(
+        String(100),
+        nullable=True,
+    )
+
+    model_provider: Mapped[str | None] = mapped_column(
+        String(50),
+        nullable=True,
+    )
+
+    model_temperature: Mapped[float | None] = mapped_column(
+        Float,
+        nullable=True,
+    )
+
+    prompt_version: Mapped[str | None] = mapped_column(
+        String(100),
+        nullable=True,
+    )
+
+    application_version: Mapped[str | None] = mapped_column(
+        String(100),
+        nullable=True,
     )
     
     started_at: Mapped[datetime] = mapped_column(

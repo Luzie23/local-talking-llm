@@ -83,7 +83,7 @@ def seed_session(
     db_factory,
     participant_id,
     session_id,
-    guide_id="scid5pd_de",
+    guide_id="test_interview_guide",
     guide_version="1.0",
     status="completed",
     historical_retrieval_consent=False,
@@ -114,7 +114,7 @@ def seed_session(
 
 def seed_evidence(db_factory, session_id):
     # EMSAG: 03.11.2026
-    # Insert a participant response, its AI assessment, and its SCID item record.
+    # Insert a participant response, its AI assessment, and its interview item record.
     with db_factory() as db:
         db.add(
             ParticipantTurn(
@@ -153,7 +153,7 @@ def seed_evidence(db_factory, session_id):
                 question="Can you describe this experience?",
                 status="answered",
                 provisional_rating="1",
-                rating_scheme="scid",
+                rating_scheme="historical_test_scheme",
             )
         )
 

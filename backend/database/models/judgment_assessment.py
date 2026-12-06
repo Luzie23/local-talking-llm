@@ -28,7 +28,7 @@ class JudgmentAssessment(Base):
     )
 
     # EMSAG: 03.11.2026
-    # Allow assessments to exist before the corresponding SCID item record is closed.
+    # Allow assessments to exist before the corresponding item record is closed.
     item_record_id: Mapped[str | None] = mapped_column(
         String(36),
         ForeignKey("interview_item_records.id", ondelete="SET NULL"),
@@ -37,7 +37,7 @@ class JudgmentAssessment(Base):
     )
 
     # EMSAG: 03.11.2026
-    # Identify the SCID item directly so intermediate assessments remain traceable.
+    # Identify the item directly so intermediate assessments remain traceable.
     current_item_id: Mapped[str | None] = mapped_column(
         String(100),
         nullable=True,

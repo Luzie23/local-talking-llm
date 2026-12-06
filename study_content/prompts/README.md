@@ -6,7 +6,7 @@ it to its instructions file.
 
 Two profiles exist so far:
 - `strict_clinical.txt` — for standardized, validated instruments (e.g.
-  SCID-style modules) where exact wording matters. The next fixed question
+  structured modules) where exact wording matters. The next fixed question
   is attached completely unchanged after the model's feedback.
 - `flexible_conversational.txt` — for more exploratory questionnaires,
   with a warmer tone. The model also smoothly rewords the transition into

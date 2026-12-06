@@ -1,6 +1,6 @@
 V4 Database Architecture – PostgreSQL & SQLAlchemy
 1. Introduction and Objectives
-As part of the V4 architecture development, a centralized relational database infrastructure was established to support persistent storage of interview sessions, participant responses, SCID item records, AI-generated assessments, navigation decisions, and technical system events.
+As part of the V4 architecture development, a centralized relational database infrastructure was established to support persistent storage of interview sessions, participant responses, item records, AI-generated assessments, navigation decisions, and technical system events.
 In the previous architecture, the SessionRecorder stored interview records as JSON files in the local project directory. Although this approach provided a simple mechanism for recording interview progress, it presented limitations regarding structured data management, querying historical interviews, maintaining relationships between records, and supporting longitudinal assessments.
 Therefore, PostgreSQL was introduced as the primary relational database, with SQLAlchemy serving as the Object-Relational Mapping (ORM) layer and Alembic managing database schema migrations.
 The main objectives of this implementation were:
@@ -31,7 +31,7 @@ Encoding
 UTF-8
 
 Justification:
-PostgreSQL provides relational integrity, foreign key constraints, transactional operations, and structured querying capabilities. These properties are particularly important for an interview system that needs to maintain relationships between participants, multiple interview sessions, individual SCID items, and their associated assessments.
+PostgreSQL provides relational integrity, foreign key constraints, transactional operations, and structured querying capabilities. These properties are particularly important for an interview system that needs to maintain relationships between participants, multiple interview sessions, individual items, and their associated assessments.
 A dedicated database also ensures that project data is logically separated from other databases hosted on the same PostgreSQL installation.
 2.2 Environment Configuration
 Database credentials and connection settings were centralized in the project-root .env file.
@@ -97,16 +97,16 @@ started_at: Session start timestamp.
 ended_at: Session completion timestamp.
 Justification:
 The separation of participants and interview sessions enables a one-to-many relationship: one participant can have multiple interview sessions.
-Recording the guide identifier and version is important because SCID questions, criteria, and branching structures may evolve. Preserving this information makes it possible to interpret historical interview records in the context of the guide version that originally produced them.
+Recording the guide identifier and version is important because questions, criteria, and branching structures may evolve. Preserving this information makes it possible to interpret historical interview records in the context of the guide version that originally produced them.
 The foreign key uses ON DELETE RESTRICT to prevent deleting a participant while associated interview sessions still exist.
 4.3 Interview Item Records
 Model: backend/database/models/interview_item_record.py
 Table: interview_item_records
-This table stores the final record of each processed SCID interview item.
+This table stores the final record of each processed interview item.
 Main attributes:
 id: Unique record identifier.
 session_id: Associated interview session.
-item_id: SCID item identifier.
+item_id: item identifier.
 criterion_id and criterion_code: Related criterion references.
 question: Original question text.
 status: Final processing status of the item.
@@ -128,7 +128,7 @@ The item is not directly asked by the chatbot.
 derived
 The item's value is derived from other criteria according to the source structure.
 gate
-The item represents a source-defined SCID routing decision.
+The item represents a source-defined routing decision.
 
 Justification:
 A critical design principle is that skipped items must not be interpreted as negative answers.
@@ -141,13 +141,13 @@ This table preserves individual conversational turns during an interview.
 Main attributes:
 id: Unique turn identifier.
 session_id: Associated interview session.
-item_id: SCID item being discussed.
+item_id: item being discussed.
 turn_number: Sequential turn number.
 question_text: Question presented to the participant.
 participant_response: Original participant response.
 recorded_at: Timestamp of the recorded turn.
 Justification:
-Participant responses are stored separately from the final SCID item records and AI-generated assessments.
+Participant responses are stored separately from the final item records and AI-generated assessments.
 This separation preserves the original conversational evidence, including multiple responses to the same question, clarification attempts, and follow-up interactions.
 It also makes it possible to reconstruct how an assessment was derived from the original conversation.
 4.5 Judgment Assessments
@@ -157,7 +157,7 @@ This table stores structured assessments produced by the Judgment Agent.
 Main attributes:
 id: Unique assessment identifier.
 session_id: Associated interview session.
-item_record_id: Associated SCID item record.
+item_record_id: Associated item record.
 intent: Classification of the participant's response.
 sufficiency: Assessment of response sufficiency.
 provisional_rating: Provisional rating, if applicable.
@@ -173,12 +173,12 @@ Keeping these assessments in a dedicated table also supports future review, comp
 4.6 Navigation Decisions
 Model: backend/database/models/navigation_decision.py
 Table: navigation_decisions
-This table records recommendations and executed decisions concerning SCID interview navigation.
+This table records recommendations and executed decisions concerning interview navigation.
 Main attributes:
 id: Unique decision identifier.
 session_id: Associated interview session.
 item_record_id: Related item record, if available.
-current_item_id: Currently processed SCID item.
+current_item_id: Currently processed item.
 recommended_next_item_id: Recommended next item.
 executed_next_item_id: Item actually selected after validation.
 action: Navigation action.
@@ -187,9 +187,9 @@ validation_status: Validation outcome.
 decided_at: Decision timestamp.
 Justification:
 The V4 architecture distinguishes between an AI-generated recommendation and the actual navigation transition.
-The Diagnosis Agent may reason over SCID criteria and recommend the next item based on the source-defined SCID structure. However, the Interview Orchestrator validates the recommendation before execution, while the InterviewGuide remains responsible for the actual interview state and navigation.
+The Diagnosis Agent may reason over interview criteria and recommend the next item based on the source-defined interview structure. However, the Interview Orchestrator validates the recommendation before execution, while the InterviewGuide remains responsible for the actual interview state and navigation.
 Recording both the recommended and executed next item provides an audit trail and makes it possible to identify differences between AI recommendations and executed transitions.
-Importantly, the Diagnosis Agent must follow the actual SCID branching, rating, and routing rules rather than inventing new navigation logic.
+Importantly, the Diagnosis Agent must follow the actual configured interview rules rather than inventing new navigation logic.
 4.7 System Events
 Model: backend/database/models/system_event.py
 Table: system_events
@@ -197,14 +197,14 @@ This table stores technical events occurring during interview execution.
 Main attributes:
 id: Unique event identifier.
 session_id: Related session, if available.
-item_id: Related SCID item, if applicable.
+item_id: Related item, if applicable.
 kind: Event category.
 detail: Technical event description.
 occurred_at: Event timestamp.
 Examples include model failures, database errors, and other technical execution problems.
 Justification:
 Technical failures must be distinguishable from participant responses and AI assessments.
-For example, a failed LLM request must not be interpreted as a participant response or as evidence about a SCID criterion.
+For example, a failed LLM request must not be interpreted as a participant response or as evidence about a criterion.
 Separating system events therefore improves traceability and prevents technical errors from contaminating interview assessment data.
 5. Model Registration and Validation
 All seven database models were registered in:
@@ -271,10 +271,10 @@ The initial database migration was successfully applied to the local_talking_llm
 8. Architectural Decisions and Design Principles
 The initial database implementation follows several important architectural principles.
 Separation of responsibilities: Participant records, interview sessions, original responses, AI assessments, navigation decisions, and technical events are stored independently.
-Preservation of interview ownership: The database does not take over interview state management. The InterviewGuide remains responsible for SCID navigation, while the Orchestrator coordinates and validates agent recommendations.
-Traceability: The schema preserves the relationship between original participant responses, SCID item records, and corresponding AI assessments.
+Preservation of interview ownership: The database does not take over interview state management. The InterviewGuide remains responsible for navigation, while the Orchestrator coordinates and validates agent recommendations.
+Traceability: The schema preserves the relationship between original participant responses, item records, and corresponding AI assessments.
 Longitudinal support: Multiple interview sessions can be associated with the same pseudonymized participant, providing the foundation for authorized historical data retrieval.
-Source-defined SCID navigation: Navigation recommendations must follow the actual SCID structure, including its branching logic, criteria, and routing instructions.
+Source-defined navigation: Navigation recommendations must follow the actual interview structure, including its branching logic, criteria, and routing instructions.
 Separation of provisional and clinical assessments: AI-generated provisional ratings are not treated as clinician-confirmed diagnoses.
 Data minimization: Participant records use pseudonyms, and database credentials are kept outside version-controlled source code.
 Migration management: Alembic provides a version-controlled mechanism for evolving the database schema as the V4 architecture develops.

@@ -46,7 +46,6 @@ def decide_next_action(
     clarification_count: int,
     max_clarifications: int,
     next_step: str | None = None,
-    cannot_answer_moves_on: bool = False,
 ) -> NavigationDecision:
     """Propose the next action using response-type-specific attempt counts."""
 
@@ -89,14 +88,7 @@ def decide_next_action(
             reason="Participant explicitly declined to answer.",
         )
 
-    # EMSAG: Respect source-defined SCID cannot-answer instructions.
     if intent == "cannot_answer":
-        if cannot_answer_moves_on:
-            return NavigationDecision(
-                action="skip",
-                skip_reason="cannot_answer",
-                reason="Source instruction requires moving on when participant cannot answer.",
-            )
 
         if clarification_count >= 1:
             return NavigationDecision(

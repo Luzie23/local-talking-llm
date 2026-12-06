@@ -12,39 +12,22 @@ relative to the CURRENT interview item (never in isolation):
    "sufficient" means "enough to assess", NOT "the symptom is present".
    A clear "no" is sufficient.
 
-Optionally (only for items with a rating scheme, e.g. SCID-5-PD ? / 0 / 1 / 2)
-it proposes a PROVISIONAL criterion rating together with a verbatim evidence
-quote.
-
-The rating is provisional and requires clinician review. It must never be
-used by itself to establish a clinical diagnosis, calculate diagnostic
-totals, or make final clinical decisions. However, it may be consumed by
-the deterministic InterviewGuide for explicitly source-defined SCID
-navigation rules, such as the Antisocial Personality Disorder Criterion C
-gate. Such routing is not a clinical diagnosis.
-
-The LLM output is untrusted: it is parsed as JSON, validated against a
-strict schema, and then post-checked in code by enforce_rules():
-  * a rating is only kept for intent=answer + sufficiency=sufficient,
-    otherwise it is forced to "?" (missing information is never "absent");
-  * the evidence quote must literally occur in the participant's own words,
-    otherwise the quote is dropped and the rating forced to "?";
-  * any non-answer intent can never be "sufficient".
+The model may cite verbatim evidence from the participant's replies.
+The code validates evidence provenance and removes provisional ratings.
 
 The agent does not decide what happens next — that is the Navigation
 Agent's proposal and the Orchestrator's validated decision.
 
 This is a research prototype, not a diagnostic tool.
 """
-import json
 import re
 from typing import Literal
 
 from langchain_core.prompts import ChatPromptTemplate
+from langchain_ollama import OllamaLLM
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from interview_guide import RATING_SCHEMES
-from llm_provider import response_text
+from llm_provider import parse_model_json, response_text
 
 Intent = Literal["answer", "clarification_request", "cannot_answer", "refusal", "off_topic", "unclear"]
 Sufficiency = Literal["sufficient", "ambiguous", "insufficient"]
@@ -70,10 +53,13 @@ class JudgmentResult(BaseModel):
     missing_information: list[str] = Field(default_factory=list)
     provisional_rating: Rating | None = None
     evidence_quote: str = ""
+    screen_answer: Literal["ja", "nein"] | None = None
+    probe_index: int | None = Field(default=None, strict=True)
+    acknowledgement: str = Field(default="", max_length=400)
     # EMSAG: 03.11.2026
     # Keep evidence from earlier participant turns separate from the latest response.
     historical_evidence: list[str] = Field(default_factory=list)
-    reasoning: str = Field(min_length=1)
+    reasoning: str = Field(default="The model did not supply a rationale.", min_length=1)
     # Filled by enforce_rules(), never by the model: notes on corrections
     # the code applied to the model's output (kept for traceability).
     validation_notes: list[str] = Field(default_factory=list)
@@ -103,8 +89,17 @@ Return exactly one JSON object with these fields:
                      A clear negative answer is sufficient. A short answer can be sufficient.
     "ambiguous"    – related to the item, but a specific detail needed to assess it is unclear
     "insufficient" – does not provide information needed to assess the item
+- "screen_answer": "ja", "nein", or null. ALWAYS include this field (see CURRENT ITEM).
+- "probe_index": the number of one relevant listed probe, or null.
+- "acknowledgement": one brief, respectful sentence in the participant's
+  language when the reply gives relevant information. Acknowledge how the reply
+  helps clarify the episode, or explicitly expressed difficulty. Use formal Sie
+  in German. Do not paraphrase symptoms, repeat sensitive details, state new
+  factual claims, give advice or a diagnosis, or ask a question.
+  Leave it empty when there is no suitable acknowledgement. Never insert names,
+  forms of address with names, or template placeholders.
 - "missing_information": list of the specific details still needed (empty if sufficient)
-- "provisional_rating": {rating_instruction}
+- "provisional_rating": null
 - "evidence_quote": a short VERBATIM quote from the LATEST participant message
   (the final participant turn only) that supports your classification ("" if none)
 - "historical_evidence": a list of short VERBATIM quotes from EARLIER participant
@@ -148,11 +143,20 @@ RULES
    off_topic unless the participant explicitly connects it to the item being assessed.
 10. Use the participant's actual words and the current item to determine relevance.
     Do not classify a message as "answer" merely because it contains personal information.
-11. Provisional ratings are criterion-level assessments for clinician review.
-    They may later be used by the deterministic InterviewGuide for explicit
-    source-defined SCID navigation rules. They are NOT clinical diagnoses,
-    diagnostic totals, or final clinical decisions.
-12. Output only the JSON object, no Markdown, no extra text.
+11. Output only the JSON object, no Markdown, no extra text.
+12. "Ich habe die Frage doch bereits beantwortet" refers to a previous answer.
+    It is not a refusal. A grief disclosure by itself does not answer a
+    screening question about unusually elevated mood, even if the person
+    describes some ordinary good days. Treat it as off_topic for that item.
+13. A probe is optional. Assess sufficiency against the wording of the active
+    item, including all details it explicitly asks for. Do not mark an answer
+    incomplete just because a probe could elicit more information. For "Wie sehr
+    hat Sie das belastet?", "ein wenig", "mäßig", or "sehr" specifies how much
+    if the reply clearly applies to the question's timeframe.
+14. Questions about why, how often, or how severely a symptom occurred apply
+    only if it occurred. A clear denial of all symptoms in a compound item is
+    sufficient. Example: denying both worthlessness and guilt answers that
+    item; the participant cannot give a reason for guilt they did not feel.
 
 
 """
@@ -161,7 +165,13 @@ HUMAN_PROMPT = """
 CURRENT ITEM
 Question: {question}
 What it assesses: {criterion}
-{rating_context}
+{routing_context}
+
+CONTEXT FROM EARLIER ITEMS IN THE SAME EPISODE
+{prior_context}
+This gives meaning to references such as "damals" or "genauso". Assess the
+latest reply to the current item. Do not copy earlier-item evidence into the
+current answer, infer a screening answer from context alone, or switch episodes.
 
 CONVERSATION ABOUT THIS ITEM (participant text between <<< >>>)
 {transcript}
@@ -170,36 +180,15 @@ Classify the LATEST participant message (the last one above).
 """
 
 
-def _rating_instruction(rating_scheme: str) -> str:
-    """Prompt text for the rating field, depending on the item's scheme."""
-    if rating_scheme == "scid5pd":
-        return ('one of "?", "0", "1", "2" (SCID-5-PD coding: ? = inadequate information, '
-                '0 = absent, 1 = subthreshold, 2 = threshold per the rating anchor). Use "?" '
-                'unless intent is "answer" AND sufficiency is "sufficient".')
-    return "null (this item has no rating scheme)"
-
-
 def _parse_json_response(raw_result: str) -> dict:
     """Parse a JSON object, including responses wrapped in Markdown fences or extra text."""
-    text = (raw_result or "").strip()
-    if not text:
-        raise ValueError("The model returned an empty response.")
-
-    text = re.sub(r"^\s*```(?:json)?\s*", "", text, flags=re.IGNORECASE)
-    text = re.sub(r"\s*```\s*$", "", text)
-
-    if not text.startswith("{"):
-        start, end = text.find("{"), text.rfind("}")
-        if start == -1 or end <= start:
-            raise ValueError("No JSON object was found in the model response.")
-        text = text[start:end + 1]
-
-    parsed = json.loads(text)
-    if not isinstance(parsed, dict):
-        raise ValueError("The model response must be a JSON object.")
+    parsed = parse_model_json(raw_result)
     # Some models return the rating as a number; normalise to the string codes.
     if isinstance(parsed.get("provisional_rating"), int):
         parsed["provisional_rating"] = str(parsed["provisional_rating"])
+    for field in ("missing_information", "historical_evidence", "acknowledgement", "evidence_quote"):
+        if field in parsed and parsed[field] is None:
+            parsed.pop(field)
     parsed.pop("validation_notes", None)
     return parsed
 
@@ -214,8 +203,10 @@ def _normalise(text: str) -> str:
 # Validate current and historical evidence against their respective participant turns.
 def enforce_rules(
     result: JudgmentResult,
-    rating_scheme: str,
     participant_texts: list[str],
+    *,
+    binary_screen: bool = False,
+    probe_count: int = 0,
 ) -> JudgmentResult:
     """
     Apply deterministic consistency and evidence-provenance rules.
@@ -237,11 +228,26 @@ def enforce_rules(
     historical_texts = participant_texts[:-1] if len(participant_texts) > 1 else []
 
     if r.evidence_quote:
-        if _normalise(r.evidence_quote) not in _normalise(latest_text):
+        normalized_quote = _normalise(r.evidence_quote)
+        if not normalized_quote or normalized_quote not in _normalise(latest_text):
             notes.append(
                 "evidence_quote is not present in the latest participant message; dropped"
             )
             r.evidence_quote = ""
+
+    if not (binary_screen and r.intent == "answer" and r.sufficiency == "sufficient" and r.evidence_quote):
+        if r.screen_answer is not None:
+            notes.append("Dropped screen answer without matching turn evidence.")
+        r.screen_answer = None
+    if binary_screen and r.intent == "answer" and r.sufficiency == "sufficient" and r.screen_answer is None:
+        r.sufficiency = "ambiguous"
+        notes.append("The answer needs clarification before it can resolve this screening item.")
+
+    if not (
+        r.intent == "answer" and r.sufficiency in ("ambiguous", "insufficient")
+        and r.probe_index is not None and 1 <= r.probe_index <= probe_count
+    ):
+        r.probe_index = None
 
     validated_historical = []
 
@@ -264,30 +270,17 @@ def enforce_rules(
 
     r.historical_evidence = validated_historical
 
-    if not RATING_SCHEMES.get(rating_scheme):
-        if r.provisional_rating is not None:
-            notes.append("item has no rating scheme; rating removed")
+    if r.provisional_rating is not None:
+        notes.append("The interview does not assign ratings; rating removed")
         r.provisional_rating = None
-    else:
-        can_rate = (
-            r.intent == "answer"
-            and r.sufficiency == "sufficient"
-            and bool(r.evidence_quote)
-        )
-
-        if not can_rate and r.provisional_rating not in (None, "?"):
-            notes.append(
-                "rating requires a sufficient answer with latest-turn evidence; forced to '?'"
-            )
-
-        if not can_rate or r.provisional_rating is None:
-            r.provisional_rating = "?"
 
     r.validation_notes = notes
     return r
 
 
-def judge_answer(llm, item: dict, item_turns: list[dict], max_attempts: int = 2) -> JudgmentResult:
+def judge_answer(
+    llm, item: dict, item_turns: list[dict], max_attempts: int = 2, *, prior_context: str = "",
+) -> JudgmentResult:
     """
     Evaluate the participant's latest message against the current item.
 
@@ -308,36 +301,73 @@ def judge_answer(llm, item: dict, item_turns: list[dict], max_attempts: int = 2)
     transcript = "\n".join(
         f"Interviewer: {t['prompt']}\nParticipant: <<<{t['answer']}>>>" for t in item_turns
     )
-    rating_context = ""
-    if RATING_SCHEMES.get(item.get("rating_scheme", "none")):
-        rating_context = f"Rating anchor (source): {item.get('rating_anchor') or 'not specified'}"
-        if item.get("rating_guidance"):
-            rating_context += f"\nGeneral rating guidance (source): {item['rating_guidance']}"
-
+    binary_screen = bool(item.get("evidence_screen") and item.get("binary_screen"))
+    probes = item.get("probes", []) if item.get("evidence_screen") else []
+    routing_context = []
+    if binary_screen:
+        routing_context.append(
+            'This is a screening item. For a clear answer, set intent to "answer", sufficiency '
+            'to "sufficient", and screen_answer to "ja" or "nein". Copy the exact decisive '
+            'words into evidence_quote. A clear absence is sufficient. Examples when the reply '
+            'addresses the active question: "Überhaupt nicht. So eine Phase hatte ich noch nie." '
+            '=> "nein"; "Nein, so eine Phase hatte ich bisher noch nie." => "nein". If the '
+            'question is about last month, "Nein, im letzten Monat gar nicht. Früher schon." '
+            '=> "nein" for last month. "Letzten Monat nicht" alone does not answer a lifetime '
+            'question. "Nein, ich bin mir nicht sicher" is unresolved. Use null for uncertainty, '
+            'refusals, contradictions, or a reply about a different timeframe. Interpret short '
+            'replies after clarification using the preceding interviewer prompt.'
+        )
+    if probes:
+        numbered_probes = "\n".join(f"{number}. {probe}" for number, probe in enumerate(probes, 1))
+        routing_context.append(
+            'For an incomplete relevant answer, you may return "probe_index" with the '
+            'number of one approved prompt below that asks for a specific missing detail. '
+            'Use null if none applies or the participant already provided that detail.\n'
+            f"{numbered_probes}"
+        )
     prompt = ChatPromptTemplate.from_messages([
         ("system", SYSTEM_PROMPT),
         ("human", HUMAN_PROMPT),
     ])
     variables = {
-        "rating_instruction": _rating_instruction(item.get("rating_scheme", "none")),
         "question": item["text"],
         "criterion": item.get("criterion") or item.get("criterion_id") or item["text"],
-        "rating_context": rating_context,
+        "routing_context": "\n".join(routing_context),
+        "prior_context": prior_context or "(None provided.)",
         "transcript": transcript,
     }
 
     last_error = None
-    for _ in range(max_attempts):
+    model = llm
+    if item.get("evidence_screen") and isinstance(llm, OllamaLLM):
+        schema = JudgmentResult.model_json_schema()
+        for internal in ("validation_notes", "source_turn_number"):
+            del schema["properties"][internal]
+        if binary_screen:
+            schema["required"] += ["screen_answer", "evidence_quote"]
+        model = llm.model_copy(update={"temperature": 0.1}).bind(format=schema)
+    for attempt in range(max_attempts):
         try:
-            raw = response_text((prompt | llm).invoke(variables))
+            raw = response_text((prompt | model).invoke(variables))
             parsed = JudgmentResult.model_validate(_parse_json_response(raw))
+            if (
+                binary_screen and parsed.intent == "answer" and parsed.sufficiency == "sufficient"
+                and "screen_answer" not in parsed.model_fields_set and attempt + 1 < max_attempts
+            ):
+                variables["routing_context"] += (
+                    '\nYour previous JSON omitted screen_answer. Include "ja", "nein", or null '
+                    'explicitly and quote the decisive words from the latest answer.'
+                )
+                continue
             return enforce_rules(
                 parsed,
-                item.get("rating_scheme", "none"),
                 [t["answer"] for t in item_turns],
+                binary_screen=binary_screen,
+                probe_count=len(probes),
             )
-        except (json.JSONDecodeError, ValueError, ValidationError, TypeError) as exc:
+        except (ValueError, ValidationError, TypeError) as exc:
             last_error = exc
+            variables["routing_context"] += "\nUse exact field names and types. Use [] for an empty list."
         except Exception as exc:  # connection errors, timeouts, provider errors
             last_error = exc
             break

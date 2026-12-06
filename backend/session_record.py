@@ -27,9 +27,6 @@ RECORDS_DIR = os.path.join(
     "session_records",
 )
 
-RATING_LABEL = "provisional – for clinician review"
-
-
 def _now() -> str:
     """Current UTC time as an ISO string."""
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
@@ -58,6 +55,16 @@ def build_item_record(
         "closed_at": _now(),
     }
 
+    if item.get("source_page") is not None:
+        record["source_page"] = item["source_page"]
+
+    source_fields = {
+        field: item[f"{field}_source"] for field in ("text", "intro", "clarification")
+        if item.get(f"{field}_source")
+    }
+    if source_fields:
+        record["source_fields"] = source_fields
+
     if item.get("safety_relevant"):
         record["safety_relevant"] = True
 
@@ -67,22 +74,12 @@ def build_item_record(
             "sufficiency": judgment.sufficiency,
             "missing_information": judgment.missing_information,
             "evidence_quote": judgment.evidence_quote,
+            "source_turn_number": judgment.source_turn_number,
             "reasoning": judgment.reasoning,
             "validation_notes": judgment.validation_notes,
         }
-
-    if item.get("rating_scheme", "none") != "none":
-        rating = (
-            judgment.provisional_rating
-            if judgment is not None and status == "answered"
-            else "?"
-        )
-
-        record["provisional_rating"] = {
-            "value": rating or "?",
-            "scheme": item["rating_scheme"],
-            "label": RATING_LABEL,
-        }
+        if status == "answered" and item.get("evidence_screen") and item.get("binary_screen"):
+            record["screen_answer"] = judgment.screen_answer
 
     if decision is not None:
         record["decision"] = {
@@ -114,6 +111,7 @@ class SessionRecorder:
         self.directory = directory
         self.enabled = enabled
         self.database_enabled = database_enabled
+        self.metadata: dict = {}
 
         self.participant_id: str | None = None
         self.session_id: str | None = None
@@ -123,34 +121,88 @@ class SessionRecorder:
         self.start()
 
     def start(
-            self,
-            participant_code: str | None = None,
-            historical_retrieval_consent: bool = False,
-        ) -> None:
-        
-        """Begin a new record and optionally create a PostgreSQL session."""
-
+        self,
+        participant_code=None,
+        historical_retrieval_consent=False,
+        *,
+        study_mode="researcher_test",
+        research_consent=False,
+        research_consent_at=None,
+        consent_version=None,
+        audio_consent=False,
+        experimental_condition=None,
+        database_enabled=None,
+    ):
         self.started_at = _now()
-        self.system_events: list[dict] = []
+        self.system_events = []
+        self.metadata = {}
 
-        # EMSAG: 03.11.2026
-        # Historical retrieval requires explicit consent for every new session.
-        self.historical_retrieval_consent = (
-            historical_retrieval_consent is True
-        )
+        self.historical_retrieval_consent = historical_retrieval_consent
 
-        stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
-        self.path = os.path.join(
-            self.directory,
-            f"{self.guide.guide_id}_{stamp}.json",
-        )
-
-        # EMSAG: 03.11.2026
-        # Create a fresh pseudonymized participant and database session for each interview.
         self.participant_id = None
         self.session_id = None
         self.pseudonym = None
         self.generated_participant_code = None
+
+        if study_mode not in {
+            "real_participant",
+            "patient_simulation",
+            "researcher_test",
+        }:
+            raise ValueError(f"Unsupported study mode: {study_mode}")
+
+        # Only real, consented participants may use the research database.
+        persist_to_database = (
+            self.database_enabled
+            if database_enabled is None
+            else database_enabled
+        )
+
+        if study_mode != "real_participant":
+            persist_to_database = False
+
+            if participant_code is not None:
+                raise ValueError(
+                    "Participant codes cannot be used in test or simulation mode."
+                )
+
+        if study_mode == "real_participant":
+            if research_consent is not True:
+                raise ValueError("Research consent is required.")
+
+            if not isinstance(consent_version, str) or not consent_version.strip():
+                raise ValueError("Consent version is required.")
+
+            if type(audio_consent) is not bool:
+                raise ValueError("Audio consent must be explicitly provided.")
+
+            if (
+                isinstance(experimental_condition, str)
+                and experimental_condition.lower().endswith("_speech")
+                and audio_consent is not True
+            ):
+                raise ValueError("Audio consent is required for speech conditions.")
+
+            if not persist_to_database:
+                raise ValueError(
+                    "Real participant sessions must be persisted to the research database."
+                )
+
+        self.database_enabled = persist_to_database
+        self.metadata = {
+            "study_mode": study_mode,
+            "research_consent": research_consent,
+            "research_consent_at": research_consent_at,
+            "consent_version": consent_version,
+            "audio_consent": audio_consent,
+            "experimental_condition": experimental_condition,
+        }
+
+        timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+        self.file_path = os.path.join(
+            self.directory,
+            f"{self.guide.guide_id}_{timestamp}.json",
+        )
 
         if self.database_enabled:
             (
@@ -161,9 +213,14 @@ class SessionRecorder:
             ) = create_interview_session(
                 self.guide,
                 participant_code=participant_code,
-                historical_retrieval_consent=self.historical_retrieval_consent,
+                historical_retrieval_consent=historical_retrieval_consent,
+                research_consent=research_consent,
+                research_consent_at=research_consent_at,
+                consent_version=consent_version,
+                audio_consent=audio_consent,
+                experimental_condition=experimental_condition,
+                study_mode=study_mode,
             )
-
     
     def log_system_event(
         self,
@@ -223,7 +280,7 @@ class SessionRecorder:
     def to_dict(self) -> dict:
         """Return the current researcher-only interview record."""
 
-        return {
+        record = {
             "guide_id": self.guide.guide_id,
             "guide_version": self.guide.guide_version,
             "content_source": self.guide.content_source,
@@ -235,13 +292,18 @@ class SessionRecorder:
             "notice": (
                 "Research prototype. Not a diagnosis. "
                 "'skipped' items are missing information, not negative answers. "
-                "Ratings are provisional and require clinician review. "
-                "Source-defined SCID routing gates may use provisional ratings "
-                "but do not produce clinical diagnoses."
+                "Routing decisions do not produce clinical diagnoses."
             ),
             "items": self.guide.records,
+            "metadata": self.metadata,
             "system_events": self.system_events,
+            "session_id": self.session_id,
+            "pseudonym": self.pseudonym,
         }
+        if self.guide.safety_paused:
+            item = self.guide.current_question()
+            record["active_item"] = build_item_record(item, self.guide.item_turns, "paused")
+        return record
 
     def save(self) -> None:
         """Save the current record to JSON and optionally PostgreSQL."""
@@ -251,7 +313,7 @@ class SessionRecorder:
         if self.enabled:
             os.makedirs(self.directory, exist_ok=True)
 
-            with open(self.path, "w", encoding="utf-8") as file:
+            with open(self.file_path, "w", encoding="utf-8") as file:
                 json.dump(
                     self.to_dict(),
                     file,
@@ -269,4 +331,5 @@ class SessionRecorder:
                 session_id=self.session_id,
                 guide=self.guide,
                 system_events=self.system_events,
+                metadata=self.metadata,
             )

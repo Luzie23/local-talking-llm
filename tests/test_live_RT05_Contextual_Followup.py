@@ -364,10 +364,10 @@ class TestLiveRT05FollowupNextQuestionExclusivity(FlowTestBase):
                     assert normalize(FOLLOWUP) not in normalize(response)
 
 
-    def test_06_contextual_followup_does_not_include_next_scid_question(self):
+    def test_06_contextual_followup_does_not_include_next_guide_question(self):
         """
         A contextual follow-up about family conflicts must not be combined
-        with the next SCID question in the same response.
+        with the next guide question in the same response.
         """
         answer = (
             "Ich habe oft Konflikte mit meiner Familie, "
@@ -389,7 +389,7 @@ class TestLiveRT05FollowupNextQuestionExclusivity(FlowTestBase):
         current_after = self.current()
 
         print_report(
-            "RT05-06 | Contextual follow-up without next SCID question",
+            "RT05-06 | Contextual follow-up without next guide question",
             answer,
             response,
             current_before,

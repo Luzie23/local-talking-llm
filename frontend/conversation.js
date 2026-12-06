@@ -647,6 +647,9 @@ async function readStreamedReply(response, msg) {
         const messages = window.CONVERSATION.messages;
         const insertIndex = messages.indexOf(msg);
         messages.splice(insertIndex, 0, { role: "user", text: data.transcript || "" });
+        if (data.paused) {
+          interviewFinished = true;
+        }
         if (data.safety_flag) {
           // Sofort anzeigen, nicht erst warten, bis die ganze Antwort da
           // ist — je früher der Hinweis, desto besser.
@@ -719,17 +722,14 @@ window.onMicToggle = function (isRecording) {
   }
 };
 
-//EMSAG: control variable is added:
 let chatRequestInProgress = false;
-//EMSAG: control variable is added
-async function sendChatMessage(text) {
- 
-// EMSAG: the new version is down below:
- // const trimmed = (text || "").trim();
- // if (!trimmed || window.CONVERSATION.interviewFinished) {
- //   return;
- // }
 
+function textReplyTargetMs(text) {
+  const wordCount = text.match(/\S+/g)?.length || 0;
+  return Math.min(4200, 2100 + wordCount * 50);
+}
+
+async function sendChatMessage(text) {
   const trimmed = (text || "").trim();
   if (
     !trimmed ||
@@ -740,7 +740,7 @@ async function sendChatMessage(text) {
   }
 
   chatRequestInProgress = true;
-  //End of the new version:
+  const sentAt = performance.now();
 
   window.CONVERSATION.messages.push({ role: "user", text: trimmed });
   window.CONVERSATION.clinicianTyping = true;
@@ -761,11 +761,21 @@ async function sendChatMessage(text) {
       });
     } else {
       const result = await response.json();
+      const reply = result.response || "No response from server.";
+      if (!result.finished && !result.paused && !result.safety_flag) {
+        const remaining = textReplyTargetMs(reply) - (performance.now() - sentAt);
+        if (remaining > 0) {
+          await new Promise(resolve => setTimeout(resolve, remaining));
+        }
+      }
+      if (window.CONVERSATION.exitOpen) {
+        return;
+      }
       window.CONVERSATION.messages.push({
         role: "clinician",
-        text: result.response || "No response from server.",
+        text: reply,
       });
-      if (result.finished) {
+      if (result.finished || result.paused) {
         window.CONVERSATION.interviewFinished = true;
       }
       if (result.safety_flag) {
@@ -778,9 +788,7 @@ async function sendChatMessage(text) {
       text: `Network error: ${error.message}`,
     });
   } finally {
-    //emsag: preventing of sending 2 requests at the same time
     chatRequestInProgress = false;
-    //emsag: preventing of sending 2 requests at the same time
     window.CONVERSATION.clinicianTyping = false;
     window.CONVERSATION.turnDone = true; // Verlauf-Button darf ab jetzt erscheinen
     render();
@@ -793,17 +801,22 @@ function setupTextInput() {
     return;
   }
 
-  send.addEventListener("click", function () {
-    sendChatMessage(input.value);
+  function submitText() {
+    if (chatRequestInProgress || window.CONVERSATION.interviewFinished || !input.value.trim()) {
+      return;
+    }
+    const text = input.value;
     input.value = "";
     input.focus();
-  });
+    sendChatMessage(text);
+  }
+
+  send.addEventListener("click", submitText);
 
   input.addEventListener("keydown", function (event) {
     if (event.key === "Enter") {
       event.preventDefault();
-      sendChatMessage(input.value);
-      input.value = "";
+      submitText();
     }
   });
 }

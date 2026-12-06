@@ -75,6 +75,32 @@
     </p>
   </div>
 
+  <!-- Forschungseinwilligung -->
+  <div class="research-consent">
+    <label>
+      <input
+        type="checkbox"
+        id="researchConsent"
+        name="research_consent"
+      />
+      Ich willige freiwillig in die Teilnahme an dieser Forschungsstudie
+      und die Verarbeitung meiner Interviewdaten zu Forschungszwecken ein.
+    </label>
+  </div>
+
+  <!-- Separate Einwilligung zur Audioverarbeitung -->
+  <div class="audio-consent" id="audioConsentContainer">
+    <label>
+      <input
+        type="checkbox"
+        id="audioConsent"
+        name="audio_consent"
+      />
+      Ich willige ein, dass meine Audioaufnahmen im Rahmen dieser Studie
+      verarbeitet werden dürfen.
+    </label>
+  </div>
+
   <!-- Anzeige des neu generierten Teilnahmecodes -->
   <div class="generated-participant-code hidden" id="generatedParticipantCode">
     <p>Ihre Teilnehmerkennung</p>
@@ -345,6 +371,10 @@
     // Chat/Zustand sichtbar (inkl. Abschlussnachricht), nur die Bedienleiste
     // wechselt auf "Interview beenden" statt Antworten.
     const isSpeech = cfg.modality === "speech";
+    const audioConsentContainer = document.getElementById("audioConsentContainer");
+    if (audioConsentContainer) {
+      audioConsentContainer.style.display = isSpeech ? "block" : "none";
+    }
     const hideControls = cfg.historyOpen || cfg.exitOpen;
     document.getElementById("inputbar").style.display = (!hideControls && !isSpeech && !cfg.interviewFinished) ? "flex" : "none";
     document.getElementById("micbar").style.display   = (!hideControls && isSpeech && !cfg.interviewFinished) ? "flex" : "none";
@@ -426,7 +456,7 @@
     });
     if (cfg.clinicianTyping) {
       chat.insertAdjacentHTML("beforeend",
-        '<div class="typing"><span class="dot"></span><span class="dot"></span><span class="dot"></span></div>');
+        '<div class="typing" role="status" aria-label="Antwort wird vorbereitet"><span class="dot"></span><span class="dot"></span><span class="dot"></span></div>');
     }
     chat.scrollTop = chat.scrollHeight;
   }
@@ -1075,6 +1105,28 @@
       "historicalConsent"
     ).checked;
 
+    const researchConsent = document.getElementById(
+      "researchConsent"
+    ).checked;
+
+    const audioConsent = document.getElementById(
+      "audioConsent"
+    ).checked;
+
+    // Forschungseinwilligung ist immer erforderlich.
+    if (!researchConsent) {
+      alert("Bitte stimmen Sie der Forschungsteilnahme zu, um fortzufahren.");
+      btn.disabled = false;
+      return;
+    }
+
+    // Audioeinwilligung ist nur für die Sprachbedingung erforderlich.
+    if (cfg.modality === "speech" && !audioConsent) {
+      alert("Bitte stimmen Sie der Verarbeitung Ihrer Audioaufnahmen zu.");
+      btn.disabled = false;
+      return;
+    }
+
     try {
       const response = await fetch("/api/interview/session", {
         method: "POST",
@@ -1083,7 +1135,11 @@
         },
         body: JSON.stringify({
           participant_code: participantCode || null,
-          historical_retrieval_consent: historicalConsent
+          historical_retrieval_consent: historicalConsent,
+          research_consent: researchConsent,
+          audio_consent: audioConsent,
+          consent_version: "v1",
+          experimental_condition: `${cfg.embodiment}_${cfg.modality}`
         })
       });
 
