@@ -1,0 +1,24 @@
+name: V14 text startup
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  text-startup:
+    strategy:
+      matrix:
+        os: [windows-latest, macos-latest]
+        python: ['3.11', '3.12']
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install text requirements from scratch and verify the interview
+        run: python scripts/smoke_text.py --test-ollama
