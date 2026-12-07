@@ -326,17 +326,34 @@ class TestSessionStartup(unittest.TestCase):
     """Session must start only once when the speech interview is opened."""
 
     def setUp(self):
+        from unittest.mock import patch
+        from backend.database.base import Base
+        from backend.database.connection import SessionLocal
+        from sqlalchemy import create_engine
+
         self.client = app_module.app.test_client()
         self.records_dir = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.records_dir, ignore_errors=True)
 
+        engine = create_engine(f"sqlite:///{os.path.join(self.records_dir, 'startup.sqlite3')}")
+        self.addCleanup(engine.dispose)
+        original_bind = SessionLocal.kw["bind"]
+        self.addCleanup(SessionLocal.configure, bind=original_bind)
+        SessionLocal.configure(bind=engine)
+        Base.metadata.create_all(engine)
+        self.enterContext(patch.dict(os.environ, {"PARTICIPANT_CODE_SECRET": "startup-test"}))
+
         app_module.interview = InterviewGuide(FLOW_GUIDE)
         app_module.recorder = SessionRecorder(
             app_module.interview,
-            directory=self.records_dir
+            directory=self.records_dir,
+            database_enabled=True,
         )
 
     def test_audio_start_does_not_start_a_second_session(self):
+        from unittest.mock import patch
+
+        self.enterContext(patch.dict(app_module.app.config, {"VOICE_ENABLED": True}))
         start_calls = []
         original_start = app_module._start_new_session
 
@@ -378,15 +395,17 @@ class TestSessionStartup(unittest.TestCase):
                 return 22050, [0.0] * 100
 
         original_get_tts = app_module.get_tts
-        original_encode = app_module.speech.encode_wav_base64
+        import speech
+
+        original_encode = speech.encode_wav_base64
 
         app_module.get_tts = lambda: FakeTTS()
-        app_module.speech.encode_wav_base64 = lambda sr, audio: "fake-audio"
+        speech.encode_wav_base64 = lambda sr, audio: "fake-audio"
 
         self.addCleanup(setattr, app_module, "get_tts", original_get_tts)
         self.addCleanup(
             setattr,
-            app_module.speech,
+            speech,
             "encode_wav_base64",
             original_encode
         )

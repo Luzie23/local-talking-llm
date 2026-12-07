@@ -12,8 +12,9 @@ folder:
   - speech.py        -> recording/playback/audio-format glue (voice condition only)
 
 How to run it:
-    python backend/app.py            (terminal mode, asks for microphone input)
-    python backend/app.py --web      (starts a local web server, open in browser)
+    python backend/app.py                      (local web interview in text mode)
+    python backend/app.py --web --enable-voice (local web interview with optional voice)
+    python backend/app.py --enable-voice       (voice in the terminal)
 
 See the project's README for the full list of command-line options
 (model choice, language, etc.), and for how to download a Piper voice
@@ -37,12 +38,10 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-import numpy as np
 from flask import Flask, Response, jsonify, request, send_from_directory
 
 import llm_provider
 import safety_check
-import speech
 import study_settings
 from behavior_profiles import load_behavior_profile
 from interview_guide import InterviewGuide, explicit_yes_no
@@ -58,12 +57,13 @@ from agents.interview_orchestrator import handle_turn
 _settings = study_settings.load_study_settings()
 
 # --- Command-line options -------------------------------------------------
-parser = argparse.ArgumentParser(description="Local Voice Assistant")
+parser = argparse.ArgumentParser(description="Local DIAMOND interview")
 parser.add_argument("--model", type=str, default=None, help="LLM model name (default: gemma3 for ollama, MiniMax-M2.7 for minimax)")
 parser.add_argument("--provider", type=str, default="ollama", choices=["ollama", "minimax"],
                     help="LLM provider: 'ollama' for local models, 'minimax' for MiniMax cloud API (default: ollama)")
 parser.add_argument("--api-key", type=str, default=None, help="API key for cloud LLM providers (or set MINIMAX_API_KEY env var)")
 parser.add_argument("--temperature", type=float, default=0.7, help="LLM temperature (default: 0.7)")
+parser.add_argument("--enable-voice", action="store_true", help="Enable the experimental voice mode")
 parser.add_argument("--save-voice", action="store_true", help="Save generated voice samples to voices/")
 parser.add_argument("--web", action="store_true", help="Run the app as a Flask web server instead of terminal mode")
 parser.add_argument("--port", type=int, default=5000,
@@ -136,6 +136,7 @@ profile = load_behavior_profile(interview.behavior_profile)
 # from this file, so we point Flask there explicitly.
 FRONTEND_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "frontend")
 app = Flask(__name__, static_folder=FRONTEND_DIR, static_url_path="")
+app.config["VOICE_ENABLED"] = args.enable_voice
 
 # study_content/assets/ — researcher-supplied images/videos (e.g. a logo for
 # the "logo" embodiment condition, or picture/video files). Deliberately only
@@ -255,9 +256,17 @@ def process_answer(answer_text: str, *, safety_flag: bool = False) -> list[dict]
             combined = llm_provider.get_natural_transition(
                 llm, outcome.feedback, outcome.next_text, language_code=args.language)
             return _tag_sentences(combined, "question")
-        if interview.literal_delivery and outcome.next_kind == "question":
+        if (
+            interview.literal_delivery and outcome.next_kind == "question"
+            and outcome.trace.get("executed", {}).get("action") in {"advance", "skip"}
+        ):
             item = interview.current_question()
-            if item and (label := interview.episode_label(item)):
+            label = interview.episode_label(item) if item else ""
+            if item and item["requires_screen_yes"] and item["intro_source"] == "project":
+                pieces += _tag_sentences(item["intro"], "feedback")
+            elif item and item["text_source"] != "study_control" and label and (
+                item["repeat_in_other_items"] or label != item["episode_label"]
+            ):
                 pieces += _tag_sentences(label, "feedback")
         pieces += _tag_sentences(outcome.next_text, outcome.next_kind)
     return pieces
@@ -306,7 +315,7 @@ def _start_new_session(
         "model_provider": args.provider,
         "model_temperature": args.temperature,
         "prompt_version": "v1",
-        "application_version": "V13",
+        "application_version": "V14",
     })
 
     recorder.save()
@@ -332,7 +341,11 @@ def interview_start_endpoint():
             f"{interview.presentation_text(first_question)}"
         ).strip()
 
-    return jsonify({"message": message, "question": interview.presentation_text(first_question) if first_question else ""})
+    return jsonify({
+        "message": message,
+        "question": interview.presentation_text(first_question) if first_question else "",
+        "voice_enabled": app.config["VOICE_ENABLED"],
+    })
 
 
 @app.route("/api/interview/session", methods=["POST"])
@@ -377,15 +390,11 @@ def create_interview_session_endpoint():
     ):
         return jsonify({"error": "Invalid experimental condition."}), 400
 
-    # Audio consent is mandatory for speech conditions.
-    if (
-        isinstance(experimental_condition, str)
-        and experimental_condition.endswith("_speech")
-        and audio_consent is not True
-    ):
-        return jsonify({
-            "error": "Audio consent is required for speech interviews."
-        }), 403
+    if isinstance(experimental_condition, str) and experimental_condition.casefold().endswith("_speech"):
+        if not app.config["VOICE_ENABLED"]:
+            return jsonify({"error": "Sprachmodus ist für diesen Start deaktiviert."}), 403
+        if not audio_consent:
+            return jsonify({"error": "Audio consent is required for speech interviews."}), 403
 
     try:
         _start_new_session(
@@ -413,24 +422,19 @@ def create_interview_session_endpoint():
 
 @app.route("/api/interview/start/audio", methods=["GET"])
 def interview_start_audio_endpoint():
-    """
-    Voice-condition only: pre-synthesizes the opening message (framing +
-    first question) as audio, sentence by sentence. Called in the
-    background while the start overlay is still showing (see
-    frontend/conversation.js), so spoken playback can begin immediately
-    once "Interview starten" is clicked, instead of only starting to
-    synthesize at that point.
+    """Synthesize the opening only after the browser starts a speech interview.
 
-    Unlike /api/chat/audio, this is returned as one plain JSON object, not
-    a stream — the whole point of fetching it in the background is that it
-    is ready and waiting well before it's actually needed, so there's no
-    time-to-first-sound pressure here the way there is for a live reply.
-
-    Returns JSON: {"pieces": [{"text": "...", "audio": "...base64...", "kind": "..."}, ...]}.
-    "kind" is "framing" or "question" — lets the browser's "Frage
-    wiederholen" repeat just the question, not the greeting, consistent
-    with how later turns are tagged (see process_answer()).
+    Each audio piece has text and a kind so replay can omit the framing message.
     """
+    if not app.config["VOICE_ENABLED"]:
+        return jsonify({"error": "Sprachmodus ist für diesen Start deaktiviert."}), 403
+
+    try:
+        from speech import encode_wav_base64
+        tts_service = get_tts()
+    except (ImportError, OSError):
+        return jsonify({"error": "Sprachausgabe nicht eingerichtet. Das Textinterview ist verfügbar."}), 503
+
     first_question = interview.opening_question
 
     tagged_sentences = _tag_sentences(interview.framing_message, "framing")
@@ -439,8 +443,8 @@ def interview_start_audio_endpoint():
 
     pieces = []
     for sentence in tagged_sentences:
-        sample_rate, audio_array = get_tts().synthesize(sentence["text"])
-        audio_base64 = speech.encode_wav_base64(sample_rate, audio_array)
+        sample_rate, audio_array = tts_service.synthesize(sentence["text"])
+        audio_base64 = encode_wav_base64(sample_rate, audio_array)
         pieces.append({"text": sentence["text"], "audio": audio_base64, "kind": sentence["kind"]})
 
     return jsonify({"pieces": pieces})
@@ -513,16 +517,25 @@ def chat_audio_endpoint():
         "finished" is true once the entire guide has been completed —
         the frontend uses this to stop offering further answers instead
         of silently repeating the closing message.
-      {"type": "error", "message": "..."}
-        Sent instead of a "sentence" line if synthesizing one sentence
-        fails; playback of anything already sent is unaffected.
+        If synthesis fails, subsequent sentences still arrive as text with null audio.
     """
+    if not app.config["VOICE_ENABLED"]:
+        return jsonify({"error": "Sprachmodus ist für diesen Start deaktiviert."}), 403
+
     if interview.safety_pause_message and recorder.database_enabled and not recorder.session_id:
         return jsonify({"error": "Bitte starten Sie zuerst das Interview."}), 409
 
     audio_file = request.files.get("audio")
     if not audio_file:
         return jsonify({"error": "No audio file uploaded."}), 400
+
+    try:
+        import numpy as np
+        import speech
+
+        tts_service = get_tts()
+    except (ImportError, OSError):
+        return jsonify({"error": "Sprachmodus nicht eingerichtet. Bitte verwenden Sie den Textmodus."}), 503
 
     language = request.form.get("language") or args.language
     try:
@@ -558,28 +571,29 @@ def chat_audio_endpoint():
         # same reasoning as the pause between sentences in backend/tts.py.
         gap_seconds = 0.3
 
+        audio_available = True
         for i, piece in enumerate(pieces):
-            is_last = (i == len(pieces) - 1)
+            is_last = i == len(pieces) - 1
             sentence_text = piece["text"]
-            try:
-                sample_rate, audio_array = get_tts().synthesize(sentence_text)
-                if not is_last:
-                    gap = np.zeros(int(sample_rate * gap_seconds), dtype=np.float32)
-                    audio_array = np.concatenate([audio_array, gap])
-                audio_base64 = speech.encode_wav_base64(sample_rate, audio_array)
-                print(f"[stream] sentence {i + 1}/{len(pieces)} ({piece['kind']}) sent at +{elapsed()}: {sentence_text!r}")
-                yield json.dumps({
-                    "type": "sentence",
-                    "text": sentence_text,
-                    "audio": audio_base64,
-                    "kind": piece["kind"],
-                    "is_last": is_last,
-                    "finished": finished,
-                }) + "\n"
-            except Exception as e:
-                print(f"[stream] error at +{elapsed()}: {e}")
-                yield json.dumps({"type": "error", "message": str(e)}) + "\n"
-                break
+            audio_base64 = None
+            if audio_available:
+                try:
+                    sample_rate, audio_array = tts_service.synthesize(sentence_text)
+                    if not is_last:
+                        gap = np.zeros(int(sample_rate * gap_seconds), dtype=np.float32)
+                        audio_array = np.concatenate([audio_array, gap])
+                    audio_base64 = speech.encode_wav_base64(sample_rate, audio_array)
+                except Exception:
+                    app.logger.exception("Speech synthesis failed during an interview reply.")
+                    audio_available = False
+            yield json.dumps({
+                "type": "sentence",
+                "text": sentence_text,
+                "audio": audio_base64,
+                "kind": piece["kind"],
+                "is_last": is_last,
+                "finished": finished,
+            }) + "\n"
 
     return Response(generate(), mimetype="application/x-ndjson")
 
@@ -591,6 +605,9 @@ def run_terminal_mode():
     again to stop, and the assistant replies out loud. Useful for quick local
     testing without opening a browser.
     """
+    import numpy as np
+    import speech
+
     print("\U0001F916 Local Voice Assistant")
     print("\u2500" * 42)
     selected_language = input("Which language should I use for transcription? (e.g. de, en, fr): ").strip().lower() or args.language
@@ -689,8 +706,8 @@ def run_terminal_mode():
 
 
 if __name__ == "__main__":
-    if args.web:
-        print("\U0001F916 Starting Flask web server for Local Voice Assistant")
+    if args.web or not args.enable_voice:
+        print("\U0001F916 Starting Flask web server for the local DIAMOND interview")
         print(f"Open http://127.0.0.1:{args.port} in your browser to connect.")
         # threaded=True so the streamed /api/chat/audio response (Step 5b)
         # is served promptly rather than potentially waiting behind other

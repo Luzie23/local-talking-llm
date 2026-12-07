@@ -272,7 +272,7 @@
     </div>
 
     <!-- FAKTOR 2: Modalität -->
-    <div class="ovgroup">
+    <div class="ovgroup" id="modalityOptions" hidden>
       <div class="ovglabel">Modalität</div>
       <div class="tog" id="modTog">
         <button class="togbtn" data-mod="text">Text</button>
@@ -370,11 +370,13 @@
     // Verlauf oder die Exit-Seite offen ist — bis dahin bleibt der
     // Chat/Zustand sichtbar (inkl. Abschlussnachricht), nur die Bedienleiste
     // wechselt auf "Interview beenden" statt Antworten.
-    const isSpeech = cfg.modality === "speech";
+    document.getElementById("modalityOptions").hidden = !cfg.voiceEnabled;
+    const isSpeech = cfg.voiceEnabled && cfg.modality === "speech";
     const audioConsentContainer = document.getElementById("audioConsentContainer");
     if (audioConsentContainer) {
       audioConsentContainer.style.display = isSpeech ? "block" : "none";
     }
+    document.querySelector(".starttest").style.display = isSpeech ? "" : "none";
     const hideControls = cfg.historyOpen || cfg.exitOpen;
     document.getElementById("inputbar").style.display = (!hideControls && !isSpeech && !cfg.interviewFinished) ? "flex" : "none";
     document.getElementById("micbar").style.display   = (!hideControls && isSpeech && !cfg.interviewFinished) ? "flex" : "none";
@@ -745,8 +747,14 @@
     cfg.embodiment = b.dataset.emb; render();
   });
   document.getElementById("modTog").addEventListener("click", function (e) {
-    const b = e.target.closest("[data-mod]"); if (!b) return;
-    cfg.modality = b.dataset.mod; render();
+    const b = e.target.closest("[data-mod]"); if (!b || !cfg.voiceEnabled) return;
+    if (b.dataset.mod === "text") {
+      stopMicTest();
+      window.switchToText();
+    } else {
+      cfg.modality = "speech";
+      render();
+    }
   });
   // Mikro per Klick umschalten (Sprach-Modalität, PC-tauglich).
   // >>> HIER hängst du deine Aufnahme an: bei Start MediaRecorder starten und den
@@ -1207,6 +1215,7 @@
   // Eröffnungsnachricht angekommen ist (auch wenn das Overlay schon
   // sichtbar ist und noch auf den Klick gewartet wird).
   window.onOpeningMessageReady = function () {
+    render();
     const btn = document.getElementById("startBtn");
     if (btn) {
       btn.disabled = false;

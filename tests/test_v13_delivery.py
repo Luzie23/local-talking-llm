@@ -64,38 +64,126 @@ def test_depression_upper_bound():
     assert printed_successor(item, records, "D_RECENT_DISTRESS")[1]["outcome"] == "pending_clinical_review"
 
 
-def test_clarification_limit_across_repeated_requests():
+def test_repeated_clarifications_reformulate_and_hold_item():
     from unittest.mock import patch
-    from agents.judgment_agent import JudgmentResult
+    from langchain_core.runnables import RunnableLambda
+    from tests.test_diamond_mood import app
+
     case = harness.TestDiamondMood()
     case.guide_filename = str(GUIDE)
     try:
         case.setUp()
         case.start()
-        assessment = JudgmentResult(intent="clarification_request", sufficiency="insufficient",
-                                    reasoning="Participant requests a definition.")
-        with patch("agents.interview_orchestrator.judge_answer", return_value=assessment):
-            first = case.answer("Was bedeutet das?")
-            assert case.current() == "M_ELEVATED"
-            assert first["pieces"][-1]["kind"] == "question"
-            case.answer("Was bedeutet das?")
-            assert case.current() != "M_ELEVATED"
-            assert case.guide.records[0]["skip_reason"] == "unresolved"
+        original = case.guide.current_question()["text"]
+        generated = iter((
+            f"Mit Hochstimmung ist ein ungewöhnlich starkes Hoch gemeint. {original}",
+            "Gemeint ist eine Stimmung, die viel stärker gehoben ist als sonst. "
+            "Haben Sie sich mindestens vier Tage so gefühlt und dadurch Probleme bekommen oder wirkten auf andere ungewohnt?",
+            "Entscheidend ist eine auffällig gute Stimmung über mehrere Tage. "
+            "Gab es mindestens vier Tage mit solchen Schwierigkeiten oder wirkte Ihr Verhalten dadurch auf andere fremd?",
+        ))
+        with patch.object(app, "llm", RunnableLambda(lambda _: next(generated))):
+            first = case.answer("ich weiß nicht, was gemeint ist")
+            second = case.answer("ich verstehe die frage nich")
+        assert case.current() == "M_ELEVATED"
+        assert not case.guide.records
+        assert original not in first["response"] and original not in second["response"]
+        assert first["response"] != second["response"]
+        assert "stärker gehoben" in first["response"]
+        assert "auffällig gute Stimmung" in second["response"]
+        answer = case.answer("Nein, überhaupt nicht.")
+        assert "neue Projekte" in answer["response"]
+        assert case.current() == "M_EXPANSIVE"
+        assert case.guide.records[0]["screen_answer"] == "nein"
     finally:
         case.doCleanups()
 
 
-@pytest.mark.parametrize("eligible", [True, False])
-def test_chronic_comparison_requires_clinician(eligible):
+def test_uncertainty_remains_open_even_if_the_model_mistakes_it_for_refusal():
+    from unittest.mock import patch
+    from agents.judgment_agent import JudgmentResult
+
+    case = harness.TestDiamondMood()
+    case.guide_filename = str(GUIDE)
+    try:
+        case.setUp()
+        case.start()
+        assessment = JudgmentResult(intent="refusal", sufficiency="insufficient")
+        with patch("agents.interview_orchestrator.judge_answer", return_value=assessment):
+            first = case.answer("Weiß ich nicht.")
+            second = case.answer("Ich kann mich gerade nicht erinnern.")
+        assert case.current() == "M_ELEVATED"
+        assert not case.guide.records
+        assert first["response"] != second["response"]
+        case.answer("Nein, ich möchte das nicht beantworten.")
+        assert case.guide.records[0]["skip_reason"] == "refused"
+        assert case.guide.records[0].get("screen_answer") is None
+    finally:
+        case.doCleanups()
+
+
+@pytest.mark.parametrize("item_id, previous_prefix, target", [
+    ("M_PAST", "M_PREVIOUS_", "D_LOW_MOOD"),
+    ("D_PAST", "D_PREVIOUS_", None),
+])
+def test_refusal_exits_the_earlier_episode_block(item_id, previous_prefix, target):
+    case = harness.TestDiamondMood()
+    case.guide_filename = str(GUIDE)
+    try:
+        case.setUp()
+        case.start()
+        case.guide._move_to(item_id)
+        reply = case.answer("Ich möchte das nicht beantworten.")
+        assert (case.current() if case.guide.current_question() else None) == target
+        assert "Wir lassen die Frage aus." in reply["response"]
+        assert "Können Sie diese Periode" not in reply["response"]
+        assert all(not row["item_id"].startswith(previous_prefix) for row in case.guide.records)
+        record = case.guide.records[0]
+        assert record["skip_reason"] == "refused"
+        assert record.get("screen_answer") is None
+    finally:
+        case.doCleanups()
+
+
+def test_study_control_has_no_section_heading_in_chat():
+    case = harness.TestDiamondMood()
+    case.guide_filename = str(GUIDE)
+    try:
+        case.setUp()
+        case.start()
+        case.guide._move_to("M_RECENT_CAUSES")
+        reply = case.answer("Ich habe meine Medikamente nicht geändert.")
+        assert case.current() == "M_PAST"
+        assert "Gab es früher eine eigenständige Phase" in reply["response"]
+        assert "Abschnitt" not in reply["response"]
+        assert "Zur stärksten" not in reply["response"]
+        case.answer("Ja, auf jeden Fall.")
+        assert case.current() == "M_PREVIOUS_DESCRIBE"
+        assert next(row for row in case.guide.records if row["item_id"] == "M_PAST")["screen_answer"] == "ja"
+    finally:
+        case.doCleanups()
+
+
+@pytest.mark.parametrize("mood,diagnosed,expected", [
+    ("ja", True, "D_CHRONIC_COMPARISON"),
+    ("ja", False, "D_LOSS_INTEREST"),
+    (None, True, "D_LOSS_INTEREST"),
+])
+def test_chronic_comparison_requires_both_confirmations(mood, diagnosed, expected):
     guide = InterviewGuide(str(GUIDE))
-    if eligible:
+    if mood:
+        guide.records.append({"item_id": "D_LOW_MOOD", "status": "answered", "screen_answer": mood})
+    if diagnosed:
         guide.clinical_reviewer = lambda *_: "ja"
-    target = guide._move_to("D_CHRONIC_COMPARISON")
-    assert target["id"] == ("D_CHRONIC_COMPARISON" if eligible else "D_LOSS_INTEREST")
+    assert guide._move_to("D_CHRONIC_COMPARISON")["id"] == expected
 
 
 def test_count_precedes_symptom_groups_once():
     guide = InterviewGuide(str(GUIDE))
+    guide.records.extend(
+        {"item_id": item, "status": "answered", "screen_answer": "ja"}
+        for item in ["D_RECENT_TWO_WEEKS", "D_PREVIOUS_TWO_WEEKS"]
+    )
     assert guide._move_to("D_RECENT_CORE_GATE")["id"] == "D_EPISODE_COUNT"
     guide.records.append({"item_id": "D_EPISODE_COUNT", "status": "answered"})
     assert guide._move_to("D_PREVIOUS_CORE_GATE")["id"] == "D_PREVIOUS_APPETITE"
@@ -227,12 +315,15 @@ def test_current_screen_keeps_conflicting_period_unresolved():
         case.answer("Ja.")
         assert case.current() == "M_ELEVATED_CURRENT"
         initial = case.answer("Ich glaube schon. Es war vor etwa acht Monaten.")
-        assert initial["response"].endswith(case.guide.current_question()["text"])
+        assert initial["response"]
         case.answer("Ja.")
+        assert case.current() == "M_ELEVATED_CURRENT"
+        assert all(row["item_id"] != "M_ELEVATED_CURRENT" for row in case.guide.records)
+        case.answer("Bitte überspringen.")
         assert case.current() == "M_EXPANSIVE"
         record = case.guide.records[-1]
         assert record["item_id"] == "M_ELEVATED_CURRENT"
-        assert record["status"] == "skipped"
+        assert record["skip_reason"] == "refused"
         assert record.get("screen_answer") is None
     finally:
         case.doCleanups()
@@ -356,3 +447,104 @@ def test_chat_skips_optional_followup_without_skipping_earlier_review():
         assert outcome["episode_outcomes"]["PREVIOUS"]["5"] == "nein"
     finally:
         case.doCleanups()
+
+
+@pytest.mark.parametrize("source,conditional,next_independent", [
+    ("M_ELEVATED", "M_ELEVATED_CURRENT", "M_EXPANSIVE"),
+    ("M_EXPANSIVE", "M_EXPANSIVE_CURRENT", "M_IRRITABLE"),
+    ("M_IRRITABLE", "M_IRRITABLE_CURRENT", "D_LOW_MOOD"),
+    ("D_LOW_MOOD", "D_LOW_MOOD_CURRENT", "D_LOSS_INTEREST"),
+    ("D_LOSS_INTEREST", "D_LOSS_INTEREST_CURRENT", None),
+])
+@pytest.mark.parametrize("answer", ["Ja, auf jeden Fall.", "Nein, überhaupt nicht.", "Bitte überspringen."])
+def test_period_follow_up_requires_confirmed_yes(source, conditional, next_independent, answer):
+    case = harness.TestDiamondMood()
+    case.guide_filename = str(GUIDE)
+    try:
+        case.setUp()
+        case.start()
+        case.guide._move_to(source)
+        reply = case.answer(answer)
+        item = case.guide.current_question()
+        active = item["id"] if item else None
+        if answer.startswith("Ja"):
+            assert active == conditional
+            assert item["intro"] in reply["response"]
+        else:
+            assert active == next_independent
+            record = next(row for row in case.guide.records if row["item_id"] == conditional)
+            is_refusal = answer.startswith("Bitte")
+            assert record["status"] == "not_asked"
+            assert record.get("screen_answer") == (None if is_refusal else "nein")
+    finally:
+        case.doCleanups()
+
+
+@pytest.mark.parametrize("lifetime,current,following", [
+    ("M_ELEVATED", "M_ELEVATED_CURRENT", "M_PAST"),
+    ("D_LOW_MOOD", "D_LOW_MOOD_CURRENT", "D_PAST"),
+])
+def test_skipped_current_screen_does_not_open_episode_details(lifetime, current, following):
+    case = harness.TestDiamondMood()
+    case.guide_filename = str(GUIDE)
+    try:
+        case.setUp()
+        case.start()
+        case.guide._move_to(lifetime)
+        case.answer("Ja.")
+        assert case.current() == current
+        case.answer("Ich möchte das nicht beantworten.")
+        for _ in range(2):
+            if case.current() == following:
+                break
+            case.answer("Nein.")
+        assert case.current() == following
+        branch = next(row for row in case.guide.records if row["item_id"] == lifetime[0] + "_CURRENT_GATE")
+        assert branch["routed_to"] == following
+        assert branch["branch"]["checks"][0]["observed_answer"] is None
+    finally:
+        case.doCleanups()
+
+
+@pytest.mark.parametrize("item,next_independent", [
+    ("D_RECENT_TWO_WEEKS", "D_PAST"),
+    ("D_PREVIOUS_TWO_WEEKS", None),
+])
+def test_missing_duration_cannot_open_depressive_symptom_block(item, next_independent):
+    case = harness.TestDiamondMood()
+    case.guide_filename = str(GUIDE)
+    try:
+        case.setUp()
+        case.start()
+        case.guide._move_to(item)
+        case.guide.clinical_reviewer = lambda *_: "ja"
+        case.answer("Ich möchte das nicht beantworten.")
+        active = case.guide.current_question()
+        assert (active["id"] if active else None) == next_independent
+    finally:
+        case.doCleanups()
+
+
+def test_voice_is_off_for_text_release():
+    from unittest.mock import patch
+    from tests.test_diamond_mood import app
+
+    client = app.app.test_client()
+    assert client.get("/api/interview/start").get_json()["voice_enabled"] is False
+    assert client.get("/api/interview/start/audio").status_code == 403
+    assert client.post("/api/chat/audio").status_code == 403
+    assert client.post("/api/interview/session", json={
+        "research_consent": True, "audio_consent": True, "consent_version": "v1",
+        "experimental_condition": "logo_speech",
+    }).status_code == 403
+    with patch.dict(app.app.config, {"VOICE_ENABLED": True}):
+        assert client.get("/api/interview/start").get_json()["voice_enabled"] is True
+
+
+def test_skipped_record_cannot_release_follow_up_even_with_a_stale_screen_value():
+    guide = InterviewGuide(str(GUIDE))
+    guide.records.append({
+        "item_id": "M_ELEVATED", "status": "skipped", "skip_reason": "refused", "screen_answer": "ja",
+    })
+    assert guide._move_to("M_ELEVATED_CURRENT")["id"] == "M_EXPANSIVE"
+    assert guide.records[-1]["observed_answer"] is None

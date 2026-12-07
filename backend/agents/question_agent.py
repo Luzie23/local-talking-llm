@@ -73,7 +73,10 @@ TASK
 
 HARD RULES
 - Output at most two short sentences and exactly ONE question, ending with "?".
-- Keep the item's meaning, criterion, timeframe and scope. If the item asks about a
+- Keep the item's meaning, criterion, timeframe and scope.
+- For a yes/no screening item, ask about the original criterion with the same polarity: an
+  affirmative answer must mean the criterion is present. Never ask whether the participant
+  understands the question or whether they want to answer. If the item asks about a
   timeframe (e.g. "the last two weeks"), keep it. Clarify what the item assesses:
   if it is about duration, clarify duration; if about interest or pleasure, clarify
   that experience. Never switch the subject.
@@ -113,6 +116,9 @@ Bad: "Welche anderen Dinge mögen Sie noch nicht?" (assumes a symptom, leading).
 HUMAN_PROMPT = """
 Item question: {question}
 What the item assesses: {criterion}
+Timeframe and relevant question context: {context}
+Approved wording as a meaning reference (keep every condition, use different words): {reference}
+Terms that must remain explicit in the final question: {required_details}
 Source follow-up probes (may be used as material): {probes}
 
 IMPORTANT:
@@ -198,8 +204,13 @@ def validate_question(
         return None
     if t.count("?") != 1 or not t.endswith("?"):
         return None
-    if _normalise(t) in {_normalise(q) for q in [original_question, *(previous_questions or [])]}:
-        return None
+    final_question = _normalise(re.split(r"(?<=[.!:])\s+", t)[-1])
+    for earlier in [original_question, *(previous_questions or [])]:
+        earlier_question = _normalise(re.split(r"(?<=[.!:])\s+", earlier.strip())[-1])
+        if earlier_question and (
+            final_question == earlier_question or final_question.endswith(" " + earlier_question)
+        ):
+            return None
     if _contains_participant_answer(t, participant_answers):
         return None
     return t
@@ -231,11 +242,26 @@ def generate_clarification_question(
         Orchestrator then uses its deterministic fallback).
     """
     prompt = ChatPromptTemplate.from_messages([("system", SYSTEM_PROMPT), ("human", HUMAN_PROMPT)])
+    required_details = []
+    checks = list(item.get("clarification_checks", []))
+    if checks:
+        required_details.append(
+            "Ask about at least four days at any time in life. Use 'mindestens vier Tage'. "
+            "Keep both alternatives: problems for the participant OR other people noticing unusual behaviour."
+        )
+    if item.get("literal_question") and item.get("explicit_current_timeframe"):
+        required_details.append("Ask specifically about the last month. Use 'im letzten Monat'.")
+        checks.append(r"\b(?:letzten|vergangenen) monat\b")
     variables = {
         "language": language,
         "mode_instruction": MODE_INSTRUCTIONS.get(mode, MODE_INSTRUCTIONS["clarify"]),
         "question": item["text"],
         "criterion": item.get("criterion") or item.get("criterion_id") or item["text"],
+        "context": " ".join(part for part in (
+            item.get("episode_label"), item.get("intro")
+        ) if part) or "Use the timeframe in the item.",
+        "reference": item.get("clarification_text") or "Use the item question.",
+        "required_details": " ".join(required_details) or "Keep the original conditions.",
         "probes": "; ".join(item.get("probes") or []) or "none",
         "transcript": "\n".join(
             f"Interviewer: {t['prompt']}\nParticipant: <<<{t['answer']}>>>" for t in item_turns
@@ -259,6 +285,19 @@ def generate_clarification_question(
                 previous_questions=[turn["prompt"] for turn in item_turns],
             )
 
+            if candidate and mode == "rephrase":
+                sentences = re.split(r"(?<=[.!:])\s+", candidate)
+                question = _normalise(sentences[-1])
+                if item.get("literal_question") and (
+                    len(sentences) != 2
+                    or any(not re.search(pattern, question) for pattern in checks)
+                    or re.search(
+                        r"mit ja oder nein|welchen teil|verstehen sie(?: jetzt)?|ist (?:das|es) .* verständlich",
+                        _normalise(candidate),
+                    )
+                ):
+                    candidate = None
+
             print(
                 f"[question_agent] attempt={attempt + 1}, "
                 f"mode={mode}, raw_output={raw_output!r}, "
@@ -273,7 +312,12 @@ def generate_clarification_question(
         else:
             if candidate:
                 return candidate
-        variables["retry_instruction"] = "Ask only for a still-missing detail. Avoid paraphrasing an earlier question."
+        variables["retry_instruction"] = (
+            "Explain the confusing expression with new wording, then ask the same criterion "
+            "in a single new question. Do not copy any earlier question."
+            if mode == "rephrase"
+            else "Ask for the still-missing detail without repeating an earlier question."
+        )
 
     print(
         f"[question_agent] All {max_attempts} attempts failed validation. "
@@ -332,6 +376,16 @@ Output only the reply to the actual latest message."""),
         r"\s*(?:wie (?:findest du|finden sie)|was (?:hältst du|halten sie) von)\b",
         folded_answer,
     ))
+    required_details = []
+    checks = list(item.get("clarification_checks", []))
+    if checks:
+        required_details.append(
+            "Ask about at least four days at any time in life. Use 'mindestens vier Tage'. "
+            "Keep both alternatives: problems for the participant OR other people noticing unusual behaviour."
+        )
+    if item.get("literal_question") and item.get("explicit_current_timeframe"):
+        required_details.append("Ask specifically about the last month. Use 'im letzten Monat'.")
+        checks.append(r"\b(?:letzten|vergangenen) monat\b")
     variables = {
         "language": language,
         "transcript": f"<<<{answer}>>>",

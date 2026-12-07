@@ -37,10 +37,17 @@ from agents.answer_evidence import missing_episode_evidence
 from agents.judgment_agent import JudgmentError, JudgmentResult, judge_answer
 from agents.printed_routes import previous_period_only
 from agents.navigation_agent import NavigationDecision, decide_next_action
-from agents.question_agent import generate_clarification_question, generate_redirect_acknowledgement
+from agents.question_agent import generate_clarification_question, generate_redirect_acknowledgement, validate_question
 from interview_guide import explicit_yes_no
 from session_record import build_item_record
 MAX_CONSECUTIVE_SYSTEM_ERRORS = 3
+
+_GERMAN_CLARIFICATION = re.compile(
+    r"\b(?:(?:ich )?versteh(?:e)? (?:die frage|das|es) (?:immer noch |noch )?nich(?:t)?|"
+    r"(?:ich )?(?:weiß|weiss) nich(?:t)?[ ,]+was (?:genau |damit |hier )?gemeint ist|"
+    r"was (?:genau )?(?:meinen sie|bedeutet das|heißt das|ist (?:damit|hier) gemeint|soll das heißen)|wie (?:genau )?ist das gemeint)\b",
+    re.IGNORECASE,
+)
 
 LANGUAGE_NAMES = {"de": "German", "en": "English"}
 
@@ -91,9 +98,10 @@ def is_explicit_skip(answer_text: str, skip_phrases: list[str]) -> bool:
     """
     def normalize(text: str) -> str:
         text = re.sub(r"[^\w\s]", " ", text.casefold())
-        text = re.sub(r"\b(bitte|please|einfach|ich möchte|ich will|i want to|let s|lass uns)\b", " ", text)
+        text = re.sub(r"\b(bitte|please|einfach|lieber|ich möchte|ich will|i want to|let s|lass uns)\b", " ", text)
         return " ".join(text.split())
 
+    answer_text = re.sub(r"^\s*nein[,!.]\s+", "", answer_text, flags=re.IGNORECASE)
     if normalize(answer_text) in skip_phrases:
         return True
     first_sentence = re.split(r"[.!?](?:\s+|$)", answer_text.lstrip(), maxsplit=1)[0]
@@ -109,6 +117,8 @@ def validate_decision(decision, guide):
     if decision.action in ("clarify", "rephrase"):
         question = guide.current_question()
         if question is not None and not question.get("allow_clarification", True):
+            if guide.literal_delivery:
+                raise ValueError("Clarification is disabled for this interview item.")
             return NavigationDecision(
                 action="skip",
                 skip_reason="unresolved",
@@ -197,6 +207,7 @@ def handle_turn(
     # 1. Deterministic skip command: honoured even if the model is down.
     judgment = None
     relevance_feedback = ""
+    relevance_reason = ""
     evidence_screening = getattr(guide, "evidence_screening", False) is True
     literal = getattr(guide, "literal_delivery", False) is True
     leave_open = re.search(r"(?:^|[,!.]\s*)können wir (?:das|die frage) (?:bitte )?offenlassen[?.!]*$", answer_text.strip(), re.I)
@@ -217,16 +228,26 @@ def handle_turn(
             direct_answer = "nein"
         same_screen_prompt = bool(turns) and (
             len(turns) == 1
-            or guide.source_bound_followups and turns[-1]["prompt"] in {
-                guide.presentation_text(item), item["clarification_text"], guide.messages.get("clarify_binary"),
-            }
+            or guide.source_bound_followups and (
+                guide.pending_kind() == "rephrase"
+                or turns[-1]["prompt"] in {
+                    guide.presentation_text(item), item["clarification_text"], guide.messages.get("clarify_binary"),
+                }
+            )
         )
         current_screen = literal and item["binary_screen"] and item["explicit_current_timeframe"]
         conflicting_period = current_screen and (
             (direct_answer == "ja" and any(previous_period_only(turn["answer"]) for turn in turns[:-1]))
             or previous_period_only(reply)
         )
-        if conflicting_period:
+        if literal and guide.language == "de" and _GERMAN_CLARIFICATION.search(reply):
+            judgment = JudgmentResult(
+                intent="clarification_request", sufficiency="insufficient",
+                reasoning="The participant explicitly says the question is unclear.",
+            )
+        elif conflicting_period:
+            if direct_answer != "ja":
+                relevance_feedback = "Bitte beziehen Sie sich auf den letzten Monat."
             judgment = JudgmentResult(
                 intent="answer", sufficiency="ambiguous", evidence_quote=reply,
                 reasoning="A bare affirmation does not resolve an earlier-only timeframe.",
@@ -269,6 +290,16 @@ def handle_turn(
                     judgment = judge_answer(llm, item, turns)
             except JudgmentError as exc:
                 return _technical_failure(guide, recorder, item, str(exc))
+        if literal and judgment.intent == "refusal" and not re.search(
+            r"\b(?:überspring|auslass|offenlass)\w*|"
+            r"\b(?:möchte|mag|will|werde|sage|rede|spreche|antworte|beantworte)\b"
+            r"(?:\s+\w+){0,6}\s+(?:nicht|nichts|keine?)\b",
+            normalized_answer,
+        ):
+            judgment = JudgmentResult(
+                intent="cannot_answer", sufficiency="insufficient",
+                reasoning="No explicit instruction to leave the item unanswered.",
+            )
         if literal and item["binary_screen"] and judgment.screen_answer and not (direct_answer and same_screen_prompt):
             # Require explicit confirmation before applying a branch to free narrative.
             judgment.screen_answer = None
@@ -277,11 +308,11 @@ def handle_turn(
         if literal and judgment.intent == "answer":
             missing = missing_episode_evidence(item, [turn["answer"] for turn in turns])
             if missing:
-                reason, relevance_feedback = missing
+                relevance_reason, relevance_feedback = missing
                 judgment = judgment.model_copy(update={
                     "sufficiency": "ambiguous",
                     "screen_answer": None,
-                    "validation_notes": [*judgment.validation_notes, reason],
+                    "validation_notes": [*judgment.validation_notes, relevance_reason],
                 })
         if literal and item["id"].endswith("RECENT_DATES") and previous_period_only(reply):
             judgment.intent = "answer"
@@ -318,10 +349,16 @@ def handle_turn(
             next_step=item.get("next_step"),
         )
 
-    if literal and decision.action == "rephrase" and guide.current_interaction_count("rephrase"):
-        decision = NavigationDecision(action="skip", skip_reason="unresolved", reason="Source question already repeated.")
-
     # 4. Validation of the proposal.
+    if literal and decision.action == "skip" and decision.skip_reason != "refused":
+        decision = NavigationDecision(
+            action="clarify",
+            question_mode={"cannot_answer": "gentle", "off_topic": "redirect", "unclear": "clarify"}.get(
+                judgment.intent, "clarify",
+            ),
+            reason="The item stays open until it is answered or the participant asks to skip.",
+        )
+
     proposed = decision
     try:
         decision = validate_decision(decision, guide)
@@ -339,7 +376,16 @@ def handle_turn(
     # 5. Execution.
     if decision.action in ("clarify", "rephrase"):
         redirect_feedback = ""
-        if guide.source_bound_followups:
+        if literal:
+            text = _literal_followup(llm, guide, item, decision, judgment, trace, language, relevance_reason)
+            if text is None:
+                recorder.log_system_event(item["id"], "question_agent_fallback", "No valid reformulation for the current item.")
+                recorder.save()
+                # Judgment has already been saved. Preserve the active question and its evidence.
+                return TurnOutcome(
+                    guide.messages["rephrase_unavailable"], None, None, {"action": "rephrase_unavailable"},
+                )
+        elif guide.source_bound_followups:
             text, redirect_feedback = _source_bound_followup(guide, item, decision, judgment, trace)
         else:
             text = generate_clarification_question(
@@ -394,7 +440,7 @@ def handle_turn(
             #EMSAG: RT02: "anders gefragt:" ist not used anymore
             trace["question_fallback"] = True
         else:
-            trace["question_fallback"] = False
+            trace["question_fallback"] = trace.get("question_source") == "guide_clarification"
 
         print(
             f"[orchestrator] mode={decision.question_mode}, "
@@ -406,7 +452,9 @@ def handle_turn(
         # EMSAG: 03.11.2026
         # Record the validated clarification decision; no item transition has occurred.
         kind = decision.question_mode or decision.action
-        if guide.source_bound_followups and judgment is not None and judgment.intent == "unclear":
+        if literal and item["binary_screen"] and trace.get("question_source") != "guide_probe":
+            kind = "rephrase"
+        elif guide.source_bound_followups and judgment is not None and judgment.intent == "unclear":
             kind = "unclear"
         if not guide.start_clarification(text, kind=kind):
             return _technical_failure(
@@ -487,20 +535,49 @@ def social_acknowledgement(answer_text, guide):
     return guide.messages["redirect_acknowledge"]
 
 
+def _literal_followup(llm, guide, item, decision, judgment, trace, language, relevance_reason) -> str | None:
+    """Explain or clarify the current DIAMOND item without replaying it."""
+    turns = guide.item_turns
+    heard = [guide.presentation_text(item), *(turn["prompt"] for turn in turns)]
+    answers = [turn["answer"] for turn in turns]
+    mode = decision.question_mode or "clarify"
+    index = judgment.probe_index if judgment and mode == "clarify" else None
+    if index and 1 <= index <= len(item["probes"]):
+        probe = validate_question(item["probes"][index - 1], item["text"], answers, heard)
+        if probe:
+            trace.update(question_source="guide_probe", probe_index=index)
+            return probe
+
+    # A direct reply to a binary screen must still answer the original criterion.
+    # Ask the model for a meaning-preserving explanation rather than a new probe.
+    if item["binary_screen"]:
+        mode = "rephrase"
+    text = generate_clarification_question(
+        llm, item, turns, judgment.missing_information if judgment else [],
+        mode=mode, language=language,
+    )
+    if text:
+        trace["question_source"] = "question_agent"
+        return text
+
+    targeted = {
+        "missing_episode_bounds": "Auf welchen ungefähren Zeitraum würden Sie diese Phase eingrenzen?",
+        "timeline_without_baseline_comparison": "Wie stark unterschied sich diese Zeit von Ihrem Befinden oder Verhalten sonst?",
+    }.get(relevance_reason)
+    for candidate in (targeted, item["clarification_text"], *item["clarification_alternatives"]):
+        fallback = validate_question(candidate, item["text"], answers, heard)
+        if fallback:
+            trace["question_source"] = "guide_clarification"
+            return fallback
+    return None
+
+
 def _source_bound_followup(guide, item, decision, judgment, trace) -> tuple[str, str]:
     trace["question_source"] = "guide"
     mode = decision.question_mode
     heard = {turn["prompt"] for turn in guide.item_turns}
     if judgment is not None and judgment.intent == "off_topic":
         return guide.presentation_text(item), ""
-    if guide.literal_delivery:
-        index = judgment.probe_index if judgment and mode == "clarify" else None
-        if index and 1 <= index <= len(item["probes"]) and item["probes"][index-1] not in heard:
-            trace.update(question_source="guide_probe", probe_index=index)
-            return item["probes"][index-1], guide.messages["clarify_intro"]
-        feedback = ("Sie können mit Ja oder Nein antworten oder die Angabe offenlassen."
-                    if item["binary_screen"] else guide.messages["gentle_intro"])
-        return guide.presentation_text(item), feedback
     if mode == "rephrase":
         if item["clarification_text"] and item["clarification_text"] not in heard:
             return item["clarification_text"], guide.messages["rephrase_intro"]

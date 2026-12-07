@@ -73,6 +73,7 @@ DEFAULT_MESSAGES = {
         "paused": "Es gibt gerade ein anhaltendes technisches Problem. Das Interview ist pausiert. "
                   "Bitte wenden Sie sich an das Studienteam.",
         "acknowledge": "Danke für Ihre Antwort.",
+        "rephrase_unavailable": "Ich konnte die Frage gerade nicht verständlich umformulieren.",
     },
     "en": {
         "skip_refused": "That is completely fine, we will leave this question out.",
@@ -83,6 +84,7 @@ DEFAULT_MESSAGES = {
         "paused": "There is an ongoing technical problem. The interview is paused. "
                   "Please contact the study team.",
         "acknowledge": "Thank you for your answer.",
+        "rephrase_unavailable": "I couldn't make the question clearer just now.",
     },
 }
 
@@ -90,6 +92,9 @@ DEFAULT_SKIP_PHRASES = {
     "de": [
         "überspringen",
         "frage überspringen",
+        "die frage überspringen",
+        "diese frage überspringen",
+        "das überspringen",
         "überspringe diese frage",
         "nächste frage",
         "weiter",
@@ -110,10 +115,27 @@ DEFAULT_SKIP_PHRASES = {
 }
 
 
+_EXPLICIT_YES = re.compile(
+    r"ja(?:[,.! ]+(?:genau|natürlich|klar|absolut|eindeutig|auf jeden fall|ganz sicher|das stimmt|"
+    r"das trifft zu|das war so|so war das|schon))?|"
+    r"auf jeden fall|ganz sicher|das stimmt|das trifft zu",
+)
+_EXPLICIT_NO = re.compile(
+    r"nein(?:[,.! ]+(?:(?:überhaupt|gar|absolut|wirklich|definitiv|bestimmt|eindeutig) nicht|"
+    r"auf keinen fall|noch nie|nie|das stimmt nicht|das trifft nicht zu|das war nicht so|"
+    r"das hatte ich (?:gar )?nicht))?|"
+    r"(?:überhaupt|gar|absolut|definitiv) nicht|auf keinen fall|noch nie|das trifft nicht zu",
+)
+
+
 def explicit_yes_no(answer: str) -> str | None:
-    """Recognize standalone German yes/no answers without inferring meaning."""
-    normalized = answer.strip().rstrip(".!?").strip().casefold()
-    return normalized if normalized in {"ja", "nein"} else None
+    """Recognize standalone, unqualified German affirmations and denials."""
+    normalized = " ".join(answer.casefold().strip().rstrip(".!").split())
+    if _EXPLICIT_YES.fullmatch(normalized):
+        return "ja"
+    if _EXPLICIT_NO.fullmatch(normalized):
+        return "nein"
+    return None
 
 
 class GuideConfigError(ValueError):
@@ -163,7 +185,7 @@ class InterviewGuide:
 
         if self.guide_id == "diamond_mood_de" and self.guide_version.startswith("1.5.02-v13."):
             if not (self.literal_delivery and self.source_bound_followups and self.evidence_screening):
-                raise GuideConfigError("V13 requires literal wording, source-bound follow-ups and evidence screening.")
+                raise GuideConfigError("DIAMOND requires literal wording, source-bound follow-ups and evidence screening.")
 
         self.content_source = data.get("content_source", "unspecified")
 
@@ -222,6 +244,9 @@ class InterviewGuide:
                     "criterion": (question.get("criterion") or "").strip(),
                     "probes": [str(p).strip() for p in (question.get("probes") or []) if str(p).strip()],
                     "clarification_text": (question.get("clarification_text") or "").strip(),
+                    "clarification_alternatives": question.get("clarification_alternatives", []),
+                    "clarification_checks": [str(check) for check in question.get("clarification_checks", [])],
+                    "literal_question": self.literal_delivery,
 
                     "criterion_code": question.get("criterion_code"),
                     # Source introduction sentence shown once before the item.
@@ -234,6 +259,7 @@ class InterviewGuide:
                     "binary_screen": bool(question.get("binary_screen", False)),
                     "evidence_screen": self.evidence_screening,
                     "unless_screen_no": question.get("unless_screen_no"),
+                    "requires_screen_yes": question.get("requires_screen_yes"),
                     "screen_group": question.get("screen_group"),
                     "text_source": question.get("text_source"),
                     "intro_source": question.get("intro_source"),
@@ -251,7 +277,8 @@ class InterviewGuide:
         if len(self._index_by_id) != len(self.questions):
             raise GuideConfigError(f"Duplicate item ids in {guide_filename}.")
         def display_key(item: dict) -> str:
-            return " ".join(f"{item['intro']} {item['text']}".split())
+            intro = item["intro"] if not self.literal_delivery or item["intro_source"] == "pdf" else ""
+            return " ".join(f"{intro} {item['text']}".split())
 
         repeated_texts = Counter(display_key(q) for q in self.questions if q["ask"])
         for i, q in enumerate(self.questions):
@@ -273,6 +300,10 @@ class InterviewGuide:
                 original = self.questions[self._index_by_id[earlier]]
                 if (q["source_page"], q["text"]) != (original["source_page"], original["text"]):
                     raise GuideConfigError(f"Optional follow-up {q['id']!r} has a different source question.")
+            if q["requires_screen_yes"] is not None:
+                if not self.evidence_screening or not q["ask"] or q["unless_screen_no"] is not None:
+                    raise GuideConfigError(f"Invalid confirmed-screen prerequisite for {q['id']!r}.")
+                self._validate_screen_sources(q, [q["requires_screen_yes"]])
             if q["unless_screen_no"] is not None:
                 if not self.evidence_screening or not (q["ask"] and q["binary_screen"]):
                     raise GuideConfigError(f"Invalid conditional screen {q['id']!r}.")
@@ -311,7 +342,7 @@ class InterviewGuide:
                       for q in self.questions if q["ask"] and q["text_source"] != "study_control"}
             controls = {q["id"]: q["text"] for q in self.questions if q["text_source"] == "study_control"}
             if actual != register["items"] or controls != register["study_controls"]:
-                raise GuideConfigError("Clinical wording or study control differs from the V13 reference.")
+                raise GuideConfigError("Clinical wording or study control differs from the DIAMOND source register.")
         self._original_questions = copy.deepcopy(self.questions)
 
         self.reset()
@@ -407,7 +438,11 @@ class InterviewGuide:
                     continue
             if self.literal_delivery and item["id"] == "D_CHRONIC_COMPARISON":
                 eligible = None
-                if self.clinical_reviewer and self._screen_answers().get("D_LOW_MOOD") != "nein":
+                mood = self._screen_answers().get("D_LOW_MOOD")
+                source_met = (
+                    mood == "ja" if item["requires_screen_yes"] else mood != "nein"
+                )
+                if self.clinical_reviewer and source_met:
                     eligible = self.clinical_reviewer(45, 0, "Ist eine anhaltende depressive Störung diagnostiziert?", self.records)
                 if eligible != "ja":
                     self.records.append(dict(item_id=item["id"], status="not_asked", source_page=45,
@@ -416,14 +451,21 @@ class InterviewGuide:
                     self._reset_item_state()
                     continue
             earlier = item["optional_followup_answered_by"]
-            if earlier and self._screen_answers().get(earlier) in ("ja", "nein"):
+            earlier_refused = earlier and any(
+                record["item_id"] == earlier and record.get("skip_reason") == "refused"
+                for record in self.records
+            )
+            if earlier and (earlier_refused or self._screen_answers().get(earlier) in ("ja", "nein")):
                 record = {
                     "item_id": item["id"],
                     "criterion_id": item["criterion_id"],
                     "criterion_code": item["criterion_code"],
                     "source_page": item["source_page"],
                     "status": "not_asked",
-                    "not_asked_reason": "optional_followup_already_answered",
+                    "not_asked_reason": (
+                        "optional_followup_previously_refused" if earlier_refused
+                        else "optional_followup_already_answered"
+                    ),
                     "answered_by": earlier,
                 }
                 # The earlier episode's printed decision still runs using its own evidence.
@@ -433,7 +475,7 @@ class InterviewGuide:
                 self._current_index = self._index_by_id[target] if target else len(self.questions)
                 self._reset_item_state()
                 continue
-            source = item["unless_screen_no"]
+            source = item["requires_screen_yes"] or item["unless_screen_no"]
             if item["ask"] and (evidence := self._covered_date_range(item)):
                 self.records.append({
                     "item_id": item["id"],
@@ -454,7 +496,8 @@ class InterviewGuide:
             needs_answers = source or item["screen_group"] or item["negative_answer_gate"] or item["answer_gate"]
             if answers is None and needs_answers:
                 answers = self._screen_answers()
-            if item["ask"] and (answers or {}).get(source) != "nein":
+            observed = (answers or {}).get(source)
+            if item["ask"] and (observed == "ja" if item["requires_screen_yes"] else observed != "nein"):
                 break
 
             record, target = self._process_non_interactive(item, answers or {})
@@ -484,6 +527,12 @@ class InterviewGuide:
                 record["item_id"]: record["screen_answer"]
                 for record in self.records
                 if record.get("screen_answer") in ("ja", "nein")
+                and (
+                    record["status"] in ("answered", "screen_group")
+                    or record["status"] == "not_asked"
+                    and record["screen_answer"] == "nein"
+                    and record.get("screen_answer_from")
+                )
             }
         return {
             record["item_id"]: explicit_yes_no(record["turns"][0]["answer"])
@@ -510,11 +559,20 @@ class InterviewGuide:
             record.update(clinician_review(item["id"], self.records, self.clinical_reviewer))
         target = self._successor_of(item)
         if item["ask"]:
-            record.update(
-                not_asked_reason="earlier_screen_negative",
-                screen_answer="nein",
-                screen_answer_from=item["unless_screen_no"],
-            )
+            prerequisite = item["requires_screen_yes"] or item["unless_screen_no"]
+            observed = answers.get(prerequisite)
+            if item["requires_screen_yes"]:
+                record.update(
+                    not_asked_reason="required_yes_missing",
+                    screen_prerequisite=prerequisite,
+                    observed_answer=observed,
+                )
+            if item["binary_screen"] and observed == "nein":
+                record.update(
+                    not_asked_reason="earlier_screen_negative",
+                    screen_answer="nein",
+                    screen_answer_from=prerequisite,
+                )
         elif group := item["screen_group"]:
             inputs = {screen: answers.get(screen) for screen in group}
             checked = inputs.values()
@@ -763,9 +821,14 @@ class InterviewGuide:
         if self.literal_delivery:
             from agents.printed_routes import printed_successor
 
-            next_item_id, review = printed_successor(item, self.records, next_item_id, self.clinical_reviewer)
+            destination, review = printed_successor(item, self.records, next_item_id, self.clinical_reviewer)
+            configured_next = self.questions[self._index_by_id[next_item_id]] if next_item_id else None
+            if review and review["outcome"] == "ja" and configured_next and configured_next["answer_gate"]:
+                # An optional clinician decision must not bypass a participant-answer prerequisite.
+                destination = next_item_id
             if review:
-                record["printed_decision"] = dict(review, destination=next_item_id)
+                record["printed_decision"] = dict(review, destination=destination)
+            next_item_id = destination
         return next_item_id
 
     def next_acknowledgement(self, candidate: str = "") -> str:

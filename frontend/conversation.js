@@ -42,7 +42,8 @@ window.CONVERSATION = {
   /* --- FAKTOR 2: MODALITÄT ----------------------------------------------- */
   /* "text"   -> Chat-Blasen + Texteingabe                                   */
   /* "speech" -> nur Sprach-Oberfläche, KEIN Text für die teilnehmende Person */
-  modality: "speech",
+  modality: "text",
+  voiceEnabled: false,
 
   /* --- START-OVERLAY ------------------------------------------------------ */
   /* Wird angezeigt, bis "Interview starten" geklickt wird. Text frei anpassbar. */
@@ -57,7 +58,6 @@ startMicTestLabel: "Mikrofon testen",
 
 startChecklist: [
   "Sie befinden sich in einer ruhigen Umgebung und werden nicht gestört.",
-  "Ton und Mikrofon Ihres Geräts funktionieren.",
   "Sie haben etwa 20 Minuten Zeit.",
   "Benachrichtigungen sind stummgeschaltet."
 ],
@@ -66,12 +66,6 @@ startChecklist: [
      geladen, bevor auf "Interview starten" geklickt wird — siehe ganz unten
      in dieser Datei. Angezeigt wird sie erst nach dem Klick, Wort für Wort. */
   pendingOpeningMessage: null,
-
-  /* Nur Sprach-Modalität: die Eröffnungsnachricht bereits als Ton, satzweise
-     vertont, im Hintergrund geladen (siehe loadInterviewStart() unten) —
-     damit sie sofort abgespielt werden kann, sobald "Interview starten"
-     geklickt wird, statt erst dann mit der Vertonung zu beginnen. */
-  pendingOpeningAudioPieces: null,
 
   /* --- GESPRÄCHSVERLAUF --------------------------------------------------- */
   /* role: "clinician" = Frage/Antwort des LLM, "user" = Antwort der Person   */
@@ -207,6 +201,8 @@ let audioStream = null;
 let audioContext = null;
 let recorderNode = null;
 let recordedBuffers = [];
+let speechUploadInProgress = false;
+let speechModeRevision = 0;
 // Die zuletzt tatsächlich gesprochenen Satz-Häppchen (Text+Audio) — genutzt
 // von "Frage wiederholen" (replayLastQuestion(), siehe weiter unten), damit
 // nichts neu synthetisiert werden muss, um die letzte Frage erneut zu hören.
@@ -274,7 +270,13 @@ async function startMicRecording() {
   }
 
   try {
-    audioStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    const revision = speechModeRevision;
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    if (revision !== speechModeRevision || window.CONVERSATION.modality !== "speech") {
+      stream.getTracks().forEach(track => track.stop());
+      return;
+    }
+    audioStream = stream;
     audioContext = new (window.AudioContext || window.webkitAudioContext)();
     const source = audioContext.createMediaStreamSource(audioStream);
     recorderNode = audioContext.createScriptProcessor(4096, 1, 1);
@@ -311,27 +313,24 @@ async function startMicRecording() {
 }
 
 
-async function stopMicRecording() {
-  if (!audioStream) {
-    return;
-  }
-
-  const tracks = audioStream.getTracks();
-  tracks.forEach((track) => track.stop());
-  if (recorderNode) {
-    recorderNode.disconnect();
-    recorderNode = null;
-  }
-
-  const sampleRate = audioContext?.sampleRate || 16000;
-  const samples = mergeBuffers(recordedBuffers);
-  const wavBlob = encodeWAV(samples, sampleRate);
-  if (audioContext) {
-    audioContext.close();
-    audioContext = null;
-  }
+function releaseMicrophone() {
+  audioStream?.getTracks().forEach(track => track.stop());
+  recorderNode?.disconnect();
+  audioContext?.close();
+  recorderNode = null;
+  audioContext = null;
   audioStream = null;
   recordedBuffers = [];
+  window.CONVERSATION.userRecording = false;
+}
+
+async function stopMicRecording() {
+  if (!audioStream) return;
+
+  const wavBlob = encodeWAV(mergeBuffers(recordedBuffers), audioContext?.sampleRate || 16000);
+  releaseMicrophone();
+  const revision = speechModeRevision;
+  speechUploadInProgress = true;
 
   window.CONVERSATION.userRecording = false;
   window.CONVERSATION.clinicianTyping = true;
@@ -362,12 +361,14 @@ async function stopMicRecording() {
       throw new Error(body.error || `Server error ${response.status}`);
     }
 
-    await readStreamedReply(response, replyMsg);
+    await readStreamedReply(response, replyMsg, revision);
   } catch (error) {
     window.CONVERSATION.processingResponse = false;
     window.CONVERSATION.clinicianTyping = false;
     window.CONVERSATION.clinicianSpeaking = false;
     replyMsg.text = `Fehler: ${error.message}`;
+  } finally {
+    speechUploadInProgress = false;
     render();
   }
 }
@@ -400,6 +401,7 @@ function createSpokenAudioPlayer() {
   let rafId = null;
   let currentAudio = null;
   let stopped = false;
+  let releaseAudio = null;
 
   try {
     audioContext = new (window.AudioContext || window.webkitAudioContext)();
@@ -485,13 +487,16 @@ function createSpokenAudioPlayer() {
     });
 
     const finish = () => {
+      if (releaseAudio !== finish) return;
+      releaseAudio = null;
       stopLevelLoop();
       URL.revokeObjectURL(url);
       if (currentAudio === audio) {
         currentAudio = null;
       }
-      onDone();
+      if (!stopped) onDone();
     };
+    releaseAudio = finish;
     audio.addEventListener("ended", finish);
     audio.addEventListener("error", finish);
     audio.play().catch(finish);
@@ -519,7 +524,7 @@ function createSpokenAudioPlayer() {
       } catch (err) {
         // egal, wir wollen nur sicherstellen, dass nichts mehr tönt
       }
-      currentAudio = null;
+      releaseAudio?.();
     }
     close();
   }
@@ -552,17 +557,32 @@ function clearActiveTurn(stopFn) {
   }
 }
 
-function stopActiveTurnNow() {
+function stopActiveTurnNow(onlyAudio = false) {
   if (activeTurnStopFn) {
     try {
-      activeTurnStopFn();
+      activeTurnStopFn(onlyAudio);
     } catch (err) {
       console.warn("Fehler beim Stoppen des laufenden Vorgangs", err);
     }
-    activeTurnStopFn = null;
+    if (!onlyAudio) activeTurnStopFn = null;
   }
 }
 
+function switchToText() {
+  const cfg = window.CONVERSATION;
+  if (cfg.modality === "text") return;
+  cfg.modality = "text";
+  speechModeRevision += 1;
+  stopActiveTurnNow(true);
+  releaseMicrophone();
+  lastReplyAudioPieces = [];
+  cfg.clinicianSpeaking = false;
+  cfg.processingResponse = speechUploadInProgress;
+  cfg.clinicianTyping = speechUploadInProgress;
+  render();
+}
+
+window.switchToText = switchToText;
 window.stopActiveTurnNow = stopActiveTurnNow;
 
 /* =============================================================================
@@ -572,15 +592,17 @@ window.stopActiveTurnNow = stopActiveTurnNow;
    sondern als NDJSON-Stream — eine JSON-Zeile pro Satz, sobald dieser fertig
    vertont ist. Das lässt den ersten Satz schon losspielen, während spätere
    Sätze noch synthetisiert werden. Zeilentypen: "transcript" (einmal, zuerst),
-   "sentence" (eine pro Satz, mit Text + Audio), "error" (bei einem Problem
-   während der Vertonung — bereits gespielte Sätze bleiben davon unberührt).
+   "sentence" (eine pro Satz, mit Text und optionalem Audio).
 ============================================================================= */
-async function readStreamedReply(response, msg) {
+async function readStreamedReply(response, msg, revision) {
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
 
-  const player = createSpokenAudioPlayer();
+  const player = revision === speechModeRevision && window.CONVERSATION.modality === "speech"
+    ? createSpokenAudioPlayer()
+    : null;
+  let muted = player === null;
   const audioQueue = [];
   const playedPieces = [];
   let playing = false;
@@ -593,26 +615,26 @@ async function readStreamedReply(response, msg) {
   // Stoppt die Tonausgabe sofort und bricht den noch laufenden Stream ab,
   // statt im Hintergrund weiterzuspielen, während schon die Exit-Seite zu
   // sehen ist.
-  function stopThisTurn() {
-    aborted = true;
-    player.stopNow();
-    try {
-      reader.cancel();
-    } catch (err) {
-      // Verbindung war ggf. schon zu Ende — kein Problem.
+  function stopThisTurn(onlyAudio) {
+    muted = true;
+    playing = false;
+    audioQueue.length = 0;
+    player?.stopNow();
+    if (!onlyAudio) {
+      aborted = true;
+      reader.cancel().catch(() => {});
     }
   }
   registerActiveTurn(stopThisTurn);
 
   function maybePlayNext() {
-    if (aborted || playing || audioQueue.length === 0) {
+    if (muted || playing || audioQueue.length === 0) {
       return;
     }
     playing = true;
     const piece = audioQueue.shift();
     playedPieces.push(piece);
     player.playPiece(piece, function () {
-      assembledText = assembledText ? assembledText + " " + piece.text : piece.text;
       playing = false;
       maybePlayNext();
     });
@@ -657,7 +679,13 @@ async function readStreamedReply(response, msg) {
           render();
         }
       } else if (data.type === "sentence") {
-        audioQueue.push({ text: data.text, audio: data.audio, kind: data.kind });
+        if (!muted && !data.audio) {
+          switchToText();
+        }
+        assembledText = assembledText ? assembledText + " " + data.text : data.text;
+        if (!muted && data.audio) {
+          audioQueue.push({ text: data.text, audio: data.audio, kind: data.kind });
+        }
         if (data.finished) {
           interviewFinished = true;
         }
@@ -698,11 +726,11 @@ async function readStreamedReply(response, msg) {
   // Text wird erst jetzt, am Ende, ins Nachrichten-Objekt geschrieben — er
   // wurde ja nie live angezeigt, sondern nur fürs spätere Verlauf-Feature
   // mitgeschrieben ("Zurück zum Interview"-Ansicht).
-  player.close();
+  player?.close();
   msg.text = assembledText;
   // "Frage wiederholen" soll nur die Frage nochmal abspielen, nicht die
   // Rückmeldung davor — deshalb hier auf die passenden "kind"s filtern.
-  lastReplyAudioPieces = playedPieces.filter(function (p) { return p.kind !== "feedback"; });
+  lastReplyAudioPieces = muted ? [] : playedPieces.filter(function (p) { return p.kind !== "feedback"; });
   window.CONVERSATION.clinicianSpeaking = false;
   window.CONVERSATION.clinicianTyping = false;
   window.CONVERSATION.processingResponse = false;
@@ -734,7 +762,7 @@ async function sendChatMessage(text) {
   if (
     !trimmed ||
     window.CONVERSATION.interviewFinished ||
-    chatRequestInProgress
+    (chatRequestInProgress || speechUploadInProgress)
   ) {
     return;
   }
@@ -802,7 +830,7 @@ function setupTextInput() {
   }
 
   function submitText() {
-    if (chatRequestInProgress || window.CONVERSATION.interviewFinished || !input.value.trim()) {
+    if (chatRequestInProgress || speechUploadInProgress || window.CONVERSATION.interviewFinished || !input.value.trim()) {
       return;
     }
     const text = input.value;
@@ -828,12 +856,8 @@ function setupTextInput() {
    Beim Laden der Seite holt sich das Interface im Hintergrund schon einmal die
    Eröffnungsnachricht (Framing-Text + erste Frage) vom Server — noch BEVOR
    "Interview starten" geklickt wird, damit sie ohne Wartezeit bereitsteht,
-   sobald der Button gedrückt wird. In der Sprach-Modalität wird zusätzlich
-   die bereits vertonte Tonspur dazu geladen (siehe playOpeningSpoken() unten),
-   in der Text-Modalität die Wort-für-Wort-Anzeige (siehe playOpening() in
-   index.html). Beides kommt aus der aktiven Leitfaden-Datei in
-   study_content/interviews/ — hier im Frontend steht dazu absichtlich kein
-   Inhalt, nur die Abfrage.
+   sobald der Button gedrückt wird. Nur bei einem gestarteten Sprachinterview
+   wird der Ton separat angefordert (siehe playOpeningSpoken).
 ============================================================================= */
 async function loadInterviewStart() {
   try {
@@ -843,14 +867,8 @@ async function loadInterviewStart() {
     }
     const data = await res.json();
     window.CONVERSATION.pendingOpeningMessage = data.message;
+    window.CONVERSATION.voiceEnabled = data.voice_enabled === true;
 
-    if (window.CONVERSATION.modality === "speech") {
-      const audioRes = await fetch("/api/interview/start/audio");
-      if (audioRes.ok) {
-        const audioData = await audioRes.json();
-        window.CONVERSATION.pendingOpeningAudioPieces = audioData.pieces || [];
-      }
-    }
   } catch (error) {
     window.CONVERSATION.pendingOpeningMessage = `Verbindung zum Server fehlgeschlagen: ${error.message}`;
   } finally {
@@ -869,37 +887,40 @@ document.addEventListener("DOMContentLoaded", loadInterviewStart);
    -----------------------------------------------------------------------------
    Die erste Frage muss auch in der Sprach-Bedingung tatsächlich gesprochen
    werden, bevor die teilnehmende Person antworten kann — genau wie jede
-   spätere Antwort auch. Die Tonspur dafür wurde schon im Hintergrund
-   geladen (siehe loadInterviewStart() oben), während das Start-Overlay noch
-   sichtbar war, liegt hier also i. d. R. schon fertig vor. Nutzt denselben
-   Player wie die späteren Antworten, also auch dieselbe echte
+   spätere Antwort auch. Nach dem Start wird die Tonspur angefordert.
+   Sie nutzt denselben Player wie die späteren Antworten und dieselbe
    Amplituden-Anzeige — keine zwei unterschiedlichen Verhalten für
    "LLM spricht".
 ============================================================================= */
-function playOpeningSpoken() {
-  const pieces = window.CONVERSATION.pendingOpeningAudioPieces || [];
-
-  // Sperrt das Mikrofon, bis die Eröffnung fertig gesprochen ist — die
-  // teilnehmende Person soll erst antworten können, nachdem sie die erste
-  // Frage tatsächlich gehört hat.
-  window.CONVERSATION.clinicianTyping = false;
-  window.CONVERSATION.processingResponse = true;
+async function playOpeningSpoken() {
+  const cfg = window.CONVERSATION;
+  const controller = new AbortController();
+  const opening = { role: "clinician", text: cfg.pendingOpeningMessage || "" };
+  cfg.messages.push(opening);
+  cfg.processingResponse = true;
+  function stopOpeningRequest() {
+    controller.abort();
+    clearActiveTurn(stopOpeningRequest);
+  }
+  registerActiveTurn(stopOpeningRequest);
   render();
 
-  // Text wird nicht live gezeigt (Sprach-Modalität), aber fürs spätere
-  // Verlauf-Feature mitgeschrieben — genau wie bei jeder anderen Antwort.
-  const fullText = pieces.length
-    ? pieces.map(function (p) { return p.text; }).join(" ")
-    : (window.CONVERSATION.pendingOpeningMessage || "");
-  window.CONVERSATION.messages.push({ role: "clinician", text: fullText });
-
-  if (pieces.length === 0) {
-    // Kein Ton verfügbar (z. B. Server nicht erreichbar) — nicht ewig
-    // blockieren, einfach normal freigeben.
-    window.CONVERSATION.processingResponse = false;
-    render();
+  let pieces;
+  try {
+    const response = await fetch("/api/interview/start/audio", { signal: controller.signal });
+    if (!response.ok) throw new Error("Sprachausgabe nicht verfügbar");
+    pieces = (await response.json()).pieces;
+    if (!pieces?.length) throw new Error("Keine Sprachausgabe erhalten");
+  } catch (error) {
+    if (!controller.signal.aborted) {
+      switchToText();
+      cfg.messages.unshift({ role: "clinician", text: "Die Sprachausgabe ist gerade nicht verfügbar. Das Interview läuft im Textmodus." });
+      render();
+    }
     return;
   }
+  clearActiveTurn(stopOpeningRequest);
+  if (controller.signal.aborted) return;
 
   // "Frage wiederholen" soll nur die erste Frage abspielen, nicht die
   // Begrüßung/Framing-Nachricht davor.
@@ -911,6 +932,7 @@ function playOpeningSpoken() {
   function stopThisTurn() {
     aborted = true;
     player.stopNow();
+    clearActiveTurn(stopThisTurn);
   }
   registerActiveTurn(stopThisTurn);
 
@@ -966,6 +988,7 @@ function replayLastQuestion() {
   function stopThisTurn() {
     aborted = true;
     player.stopNow();
+    clearActiveTurn(stopThisTurn);
   }
   registerActiveTurn(stopThisTurn);
 

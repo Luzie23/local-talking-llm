@@ -202,7 +202,8 @@ class TestDiamondMood(unittest.TestCase):
     def test_audio_safety_pause_and_opening_preview(self):
         self.start()
         wav = encode_wav_base64(22050, np.zeros(300, dtype=np.float32))
-        with patch.object(app, "get_stt") as stt, patch.object(app, "get_tts") as tts:
+        with (patch.dict(app.app.config, {"VOICE_ENABLED": True}),
+              patch.object(app, "get_stt") as stt, patch.object(app, "get_tts") as tts):
             stt.return_value.transcribe.return_value = "Ich denke an Suizid."
             tts.return_value.synthesize.return_value = (22050, np.zeros(300, dtype=np.float32))
             result = self.client.post("/api/chat/audio", data={

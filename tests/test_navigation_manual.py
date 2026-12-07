@@ -41,7 +41,8 @@ r3 = check(
     intent="refusal",
     **common,
 )
-assert r3.action == "clarify"
+assert r3.action == "skip"
+assert r3.skip_reason == "refused"
 
 # 4. Katılımcı cevap veremiyor ve bütçe dolmuş
 r4 = check(

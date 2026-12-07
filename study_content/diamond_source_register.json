@@ -604,8 +604,8 @@
     }
   },
   "study_controls": {
-    "M_PAST": "Abschnitt zur früheren Phase mit Hochstimmung oder Reizbarkeit. Antworten Sie mit „Ja“, wenn Sie eine eigenständige frühere Phase besprechen können, mit „Nein“, wenn es keine gab, oder lassen Sie die Angabe offen.",
-    "D_PAST": "Abschnitt zur früheren Phase mit Niedergeschlagenheit oder Interessenverlust. Antworten Sie mit „Ja“, wenn Sie eine eigenständige frühere Phase besprechen können, mit „Nein“, wenn es keine gab, oder lassen Sie die Angabe offen."
+    "M_PAST": "Gab es früher eine eigenständige Phase mit ungewöhnlich gehobener oder gereizter Stimmung, über die Sie sprechen können?",
+    "D_PAST": "Gab es früher eine eigenständige Phase mit Niedergeschlagenheit oder deutlich weniger Interesse, über die Sie sprechen können?"
   },
   "printed_tables": {
     "36.1": [

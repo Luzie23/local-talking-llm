@@ -4,7 +4,7 @@
 # Current-period questions keep the symptom-specific reference of the PDF.
 # Keep the IDs stable and bump guide_version when changing the flow or text.
 guide_id: diamond_mood_de
-guide_version: "1.5.02-v13.1"
+guide_version: "1.5.02-v14.1"
 title: DIAMOND-G – Bipolar I/II und Major Depression
 language: de
 behavior_profile: strict_clinical
@@ -21,6 +21,7 @@ interaction_messages:
   skip_refused: Das ist in Ordnung. Wir lassen die Frage aus.
   skip_unresolved: Das bleibt für den Moment offen. Wir gehen weiter.
   skip_cannot_answer: Es ist in Ordnung, wenn Sie es nicht sicher sagen können. Wir gehen weiter.
+  rephrase_unavailable: Ich konnte die Frage gerade nicht verständlich umformulieren. Wenn Sie möchten, versuchen wir es an einem konkreten Wort noch einmal.
   rephrase_intro: Ich helfe Ihnen gern mit der Formulierung.
   rephrase_detail: Welchen Teil der Frage soll ich genauer erklären?
   clarify_intro: Danke. An einem Punkt möchte ich noch einmal nachfragen.
@@ -58,6 +59,16 @@ sections:
         clarification_text: >-
           Mit „im siebten Himmel“ ist eine ungewöhnlich stark gehobene Stimmung gemeint. Gab es bei Ihnen mindestens vier Tage mit einer solchen Stimmung, durch die Sie Probleme bekamen oder andere dachten, Sie seien nicht Sie selbst?
         source_page: 36
+        clarification_alternatives:
+          - >-
+            Es geht um ein ungewöhnlich starkes Hoch, das mehrere Tage anhielt. Erinnern Sie sich an
+            eine solche Zeit von mindestens vier Tagen, in der Ihnen die Stimmung Schwierigkeiten bereitete oder
+            andere Sie deswegen kaum wiedererkannten?
+        clarification_checks: &manic_lifetime_checks
+          - '\bmindestens (?:4|vier) tagen?\b'
+          - '\b(?:probleme|schwierigkeiten)\b'
+          - '\boder\b'
+          - '\b(?:andere|anderen|leute|menschen|umfeld)\b'
         criterion_code: M_ELEVATED
         text: >-
           Hatten Sie schon einmal eine Zeitspanne von mindestens 4 Tagen, in der Ihre Stimmung
@@ -69,17 +80,21 @@ sections:
       - id: M_ELEVATED_CURRENT
         source_page: 36
         criterion_code: M_ELEVATED_CURRENT
+        clarification_source: project
+        clarification_text: >-
+          Es geht um dieselbe ungewöhnlich gehobene Stimmung, aber nur um den letzten Monat. Haben Sie sich im letzten Monat so ungewöhnlich gut gefühlt?
         text: Hatten Sie dieses Gefühl im letzten Monat (aktuelle Episode)?
         criterion: Gehobene Stimmung im letzten Monat
         intro: Denken Sie hier an die Frage nach ungewöhnlich gehobener Stimmung.
         intro_source: project
         binary_screen: true
-        unless_screen_no: M_ELEVATED
+        requires_screen_yes: M_ELEVATED
       - id: M_EXPANSIVE
         clarification_source: project
         clarification_text: >-
           Gemeint ist eine mindestens viertägige Phase, in der Sie sich ungewöhnlich gut fühlten oder sich so stark oder fähig fühlten, neue Projekte zu beginnen. Gab es eine solche Phase, in der Sie dadurch Probleme bekamen oder andere dachten, Sie seien nicht Sie selbst?
         source_page: 36
+        clarification_checks: *manic_lifetime_checks
         criterion_code: M_EXPANSIVE
         text: >-
           Gab es eine Zeitspanne von mindestens 4 Tagen, in der Sie sich so gut gefühlt haben
@@ -91,18 +106,22 @@ sections:
       - id: M_EXPANSIVE_CURRENT
         source_page: 36
         criterion_code: M_EXPANSIVE_CURRENT
+        clarification_source: project
+        clarification_text: >-
+          Hier geht es um das ungewöhnlich starke Gefühl, neue Vorhaben anpacken zu können. Kennen Sie dieses Gefühl auch aus dem letzten Monat?
         text: >-
           Haben Sie sich im letzten Monat (aktuelle Episode) so gefühlt?
         criterion: Expansive Stimmung im letzten Monat
         intro: Denken Sie hier an die Frage nach dem Gefühl, ungewöhnlich stark oder fähig zu sein, neue Projekte zu beginnen.
         intro_source: project
         binary_screen: true
-        unless_screen_no: M_EXPANSIVE
+        requires_screen_yes: M_EXPANSIVE
       - id: M_IRRITABLE
         clarification_source: project
         clarification_text: >-
           Gemeint ist eine ungewöhnlich gereizte oder launische Stimmung. Gab es eine mindestens viertägige Phase, in der Sie dadurch Probleme bekamen oder andere dachten, Sie seien nicht Sie selbst?
         source_page: 36
+        clarification_checks: *manic_lifetime_checks
         criterion_code: M_IRRITABLE
         text: >-
           Gab es eine Zeitspanne von mindestens vier Tagen, in der Ihre Stimmung so gereizt oder
@@ -114,28 +133,35 @@ sections:
       - id: M_IRRITABLE_CURRENT
         source_page: 36
         criterion_code: M_IRRITABLE_CURRENT
+        clarification_source: project
+        clarification_text: >-
+          Gemeint ist die ungewöhnlich gereizte oder launische Stimmung. Gab es diese Stimmung bei Ihnen auch im letzten Monat?
         text: Haben Sie sich im letzten Monat so gefühlt (aktuelle Episode)?
         criterion: Reizbare Stimmung im letzten Monat
         intro: Denken Sie hier an die Frage nach ungewöhnlich gereizter oder launischer Stimmung.
         intro_source: project
         binary_screen: true
-        unless_screen_no: M_IRRITABLE
+        requires_screen_yes: M_IRRITABLE
+      - id: M_LIFETIME
+        ask: false
+        binary_screen: true
+        screen_group: [M_ELEVATED, M_EXPANSIVE, M_IRRITABLE]
       - id: M_LIFETIME_GATE
         ask: false
-        note: Sprung bei ausdrücklich verneinten Einstiegsfragen.
-        negative_answer_gate:
-          items: [M_ELEVATED, M_EXPANSIVE, M_IRRITABLE]
-          if_all_no: D_LOW_MOOD
+        note: Folgeblock nur bei bestätigter Voraussetzung.
+        answer_gate:
+          requires: {M_LIFETIME: ja}
+          otherwise: D_LOW_MOOD
       - id: M_CURRENT
         ask: false
         binary_screen: true
         screen_group: [M_ELEVATED_CURRENT, M_EXPANSIVE_CURRENT, M_IRRITABLE_CURRENT]
       - id: M_CURRENT_GATE
         ask: false
-        note: Sprung bei ausdrücklich verneinten Einstiegsfragen.
-        negative_answer_gate:
-          items: [M_CURRENT]
-          if_all_no: M_PAST
+        note: Folgeblock nur bei bestätigter Voraussetzung.
+        answer_gate:
+          requires: {M_CURRENT: ja}
+          otherwise: M_PAST
 
   - section_title: Manische/hypomane Episode – letzter Monat
     episode_scope: manic_recent
@@ -190,12 +216,16 @@ sections:
         probes:
           - Unterschied sich das sehr von dem, wie Sie normalerweise sind?
           - Hatten Sie das Gefühl, dass Sie vom Beginn der Episode(n) an bis zu ihrem Ende ständig so waren?
+      - id: M_RECENT_CORE
+        ask: false
+        binary_screen: true
+        screen_group: [M_RECENT_ENERGY, M_RECENT_ACTIVITY]
       - id: M_RECENT_CORE_GATE
         ask: false
-        note: Sprung bei ausdrücklich verneinten Einstiegsfragen.
-        negative_answer_gate:
-          items: [M_RECENT_ENERGY, M_RECENT_ACTIVITY]
-          if_all_no: M_PAST
+        note: Folgeblock nur bei bestätigter Voraussetzung.
+        answer_gate:
+          requires: {M_RECENT_CORE: ja}
+          otherwise: M_PAST
       - id: M_RECENT_FUNCTION
         text_source: pdf
         source_page: 37
@@ -345,18 +375,21 @@ sections:
         text_source: study_control
         criterion_code: M_PAST
         text: >-
-          Abschnitt zur früheren Phase mit Hochstimmung oder Reizbarkeit. Antworten Sie mit „Ja“, wenn Sie
-          eine eigenständige frühere Phase besprechen können, mit „Nein“, wenn es keine gab,
-          oder lassen Sie die Angabe offen.
+          Gab es früher eine eigenständige Phase mit ungewöhnlich gehobener
+          oder gereizter Stimmung, über die Sie sprechen können?
+        clarification_source: project
+        clarification_text: >-
+          Es geht um eine eigene frühere Phase, getrennt von einer aktuellen Phase, in der Ihre Stimmung
+          auffällig gut oder gereizt war. Erinnern Sie sich an so eine frühere Zeit, die Sie beschreiben können?
         criterion: >-
           Frühere Phase, getrennt von der Phase im letzten Monat
         binary_screen: true
       - id: M_PAST_GATE
         ask: false
-        note: Sprung bei ausdrücklich verneinten Einstiegsfragen.
-        negative_answer_gate:
-          items: [M_PAST]
-          if_all_no: D_LOW_MOOD
+        note: Folgeblock nur bei bestätigter Voraussetzung.
+        answer_gate:
+          requires: {M_PAST: ja}
+          otherwise: D_LOW_MOOD
       - id: M_PREVIOUS_DESCRIBE
         intro_source: project
         source_page: 36
@@ -399,12 +432,16 @@ sections:
         probes:
           - Unterschied sich das sehr von dem, wie Sie normalerweise sind?
           - Hatten Sie das Gefühl, dass Sie vom Beginn der Episode(n) an bis zu ihrem Ende ständig so waren?
+      - id: M_PREVIOUS_CORE
+        ask: false
+        binary_screen: true
+        screen_group: [M_PREVIOUS_ENERGY, M_PREVIOUS_ACTIVITY]
       - id: M_PREVIOUS_CORE_GATE
         ask: false
-        note: Sprung bei ausdrücklich verneinten Einstiegsfragen.
-        negative_answer_gate:
-          items: [M_PREVIOUS_ENERGY, M_PREVIOUS_ACTIVITY]
-          if_all_no: D_LOW_MOOD
+        note: Folgeblock nur bei bestätigter Voraussetzung.
+        answer_gate:
+          requires: {M_PREVIOUS_CORE: ja}
+          otherwise: D_LOW_MOOD
       - id: M_PREVIOUS_FUNCTION
         text_source: pdf
         source_page: 37
@@ -575,8 +612,9 @@ sections:
         intro: Denken Sie hier an die Frage nach deutlich stärkerer Traurigkeit oder Niedergeschlagenheit als sonst.
         intro_source: project
         binary_screen: true
-        unless_screen_no: D_LOW_MOOD
+        requires_screen_yes: D_LOW_MOOD
       - id: D_CHRONIC_COMPARISON
+        requires_screen_yes: D_LOW_MOOD
         source_page: 45
         text: War das viel schlimmer als Ihre normale Depression?
         criterion: Vergleich bei fachlich bestätigter anhaltender depressiver Störung
@@ -602,23 +640,27 @@ sections:
         intro: Denken Sie hier an die Frage nach dem Verlust von Interesse oder Freude an allen oder fast allen gewohnten Aktivitäten.
         intro_source: project
         binary_screen: true
-        unless_screen_no: D_LOSS_INTEREST
+        requires_screen_yes: D_LOSS_INTEREST
+      - id: D_LIFETIME
+        ask: false
+        binary_screen: true
+        screen_group: [D_LOW_MOOD, D_LOSS_INTEREST]
       - id: D_LIFETIME_GATE
         ask: false
-        note: Sprung bei ausdrücklich verneinten Einstiegsfragen.
-        negative_answer_gate:
-          items: [D_LOW_MOOD, D_LOSS_INTEREST]
-          if_all_no: M_EPISODE_REVIEW
+        note: Folgeblock nur bei bestätigter Voraussetzung.
+        answer_gate:
+          requires: {D_LIFETIME: ja}
+          otherwise: M_EPISODE_REVIEW
       - id: D_CURRENT
         ask: false
         binary_screen: true
         screen_group: [D_LOW_MOOD_CURRENT, D_LOSS_INTEREST_CURRENT]
       - id: D_CURRENT_GATE
         ask: false
-        note: Sprung bei ausdrücklich verneinten Einstiegsfragen.
-        negative_answer_gate:
-          items: [D_CURRENT]
-          if_all_no: D_PAST
+        note: Folgeblock nur bei bestätigter Voraussetzung.
+        answer_gate:
+          requires: {D_CURRENT: ja}
+          otherwise: D_PAST
 
   - section_title: Depressive Episode – letzter Monat
     episode_scope: depression_recent
@@ -669,10 +711,10 @@ sections:
         binary_screen: true
       - id: D_RECENT_CORE_GATE
         ask: false
-        note: Sprung bei ausdrücklich verneinten Einstiegsfragen.
-        negative_answer_gate:
-          items: [D_RECENT_TWO_WEEKS]
-          if_all_no: D_PAST
+        note: Folgeblock nur bei bestätigter Voraussetzung.
+        answer_gate:
+          requires: {D_RECENT_TWO_WEEKS: ja}
+          otherwise: D_PAST
       - id: D_EPISODE_COUNT
         source_page: 45
         criterion_code: D_EPISODE_COUNT
@@ -791,18 +833,21 @@ sections:
         text_source: study_control
         criterion_code: D_PAST
         text: >-
-          Abschnitt zur früheren Phase mit Niedergeschlagenheit oder Interessenverlust. Antworten Sie mit „Ja“, wenn Sie
-          eine eigenständige frühere Phase besprechen können, mit „Nein“, wenn es keine gab,
-          oder lassen Sie die Angabe offen.
+          Gab es früher eine eigenständige Phase mit Niedergeschlagenheit
+          oder deutlich weniger Interesse, über die Sie sprechen können?
+        clarification_source: project
+        clarification_text: >-
+          Es geht um eine eigene frühere Phase, getrennt von einer aktuellen Phase, in der Ihre Stimmung
+          gedrückt war oder Sie deutlich weniger Interesse hatten. Erinnern Sie sich an so eine frühere Zeit, die Sie beschreiben können?
         criterion: >-
           Frühere Phase getrennt von der Phase im letzten Monat
         binary_screen: true
       - id: D_PAST_GATE
         ask: false
-        note: Sprung bei ausdrücklich verneinten Einstiegsfragen.
-        negative_answer_gate:
-          items: [D_PAST]
-          if_all_no: D_LAST_MONTH_GATE
+        note: Folgeblock nur bei bestätigter Voraussetzung.
+        answer_gate:
+          requires: {D_PAST: ja}
+          otherwise: D_LAST_MONTH_GATE
       - id: D_PREVIOUS_DESCRIBE
         intro_source: project
         source_page: 45
@@ -842,10 +887,10 @@ sections:
         binary_screen: true
       - id: D_PREVIOUS_CORE_GATE
         ask: false
-        note: Sprung bei ausdrücklich verneinten Einstiegsfragen.
-        negative_answer_gate:
-          items: [D_PREVIOUS_TWO_WEEKS]
-          if_all_no: D_LAST_MONTH_GATE
+        note: Folgeblock nur bei bestätigter Voraussetzung.
+        answer_gate:
+          requires: {D_PREVIOUS_TWO_WEEKS: ja}
+          otherwise: D_LAST_MONTH_GATE
       - id: D_PREVIOUS_EPISODE_COUNT
         source_page: 45
         criterion_code: D_PREVIOUS_EPISODE_COUNT
