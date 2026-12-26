@@ -12,13 +12,18 @@ structured persistence when database_enabled is enabled.
 
 import json
 import os
+import uuid
+from contextlib import nullcontext
 from datetime import datetime, timezone
 
 from backend.database.recorder_repository import (
+    SessionUnavailableError,
     create_interview_session,
+    has_audio_consent,
+    locked_session,
     save_session_snapshot,
-    save_judgment_assessment,
-    save_navigation_decision,
+    session_status,
+    without_credentials,
 )
 
 
@@ -26,6 +31,7 @@ RECORDS_DIR = os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
     "session_records",
 )
+
 
 def _now() -> str:
     """Current UTC time as an ISO string."""
@@ -135,6 +141,9 @@ class SessionRecorder:
     ):
         self.started_at = _now()
         self.system_events = []
+        # Judgments and navigation steps of the running reply. They are written together
+        # with the interview state, so a failed save never leaves half a reply behind.
+        self._pending: list[tuple[str, dict]] = []
         self.metadata = {}
 
         self.historical_retrieval_consent = historical_retrieval_consent
@@ -198,12 +207,6 @@ class SessionRecorder:
             "experimental_condition": experimental_condition,
         }
 
-        timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
-        self.file_path = os.path.join(
-            self.directory,
-            f"{self.guide.guide_id}_{timestamp}.json",
-        )
-
         if self.database_enabled:
             (
                 self.participant_id,
@@ -221,7 +224,15 @@ class SessionRecorder:
                 experimental_condition=experimental_condition,
                 study_mode=study_mode,
             )
-    
+
+        # V17 (MAGI-37): the session ID in the name ties the file to its owner even if the
+        # content is damaged, and two starts in the same second get two files.
+        timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+        self.file_path = os.path.join(
+            self.directory,
+            f"{self.guide.guide_id}_{timestamp}_{self.session_id or uuid.uuid4()}.json",
+        )
+
     def log_system_event(
         self,
         item_id: str | None,
@@ -234,12 +245,12 @@ class SessionRecorder:
             "at": _now(),
             "item_id": item_id,
             "kind": kind,
-            "detail": detail[:500],
+            "detail": without_credentials(detail)[:500],
         })
 
 
     # EMSAG: 03.11.2026
-    # Persist every Judgment Agent evaluation immediately without overwriting previous assessments.
+    # Persist every Judgment Agent evaluation without overwriting previous assessments.
     def record_judgment(self, item_id: str, judgment) -> None:
         if not self.database_enabled:
             return
@@ -247,11 +258,7 @@ class SessionRecorder:
         if not self.session_id:
             raise RuntimeError("No active database session.")
 
-        save_judgment_assessment(
-            session_id=self.session_id,
-            item_id=item_id,
-            judgment=judgment.model_dump(),
-        )
+        self._pending.append(("judgment", {"item_id": item_id, "judgment": judgment.model_dump()}))
 
     # EMSAG: 03.11.2026
     # Persist proposed, validated and actually executed navigation information separately.
@@ -268,15 +275,21 @@ class SessionRecorder:
         if not self.session_id:
             raise RuntimeError("No active database session.")
 
-        save_navigation_decision(
-            session_id=self.session_id,
-            item_id=item_id,
-            proposed=proposed.model_dump(),
-            validated=validated.model_dump(),
-            executed_next_item_id=executed_next_item_id,
-        )
+        self._pending.append(("navigation", {
+            "item_id": item_id,
+            "proposed": proposed.model_dump(),
+            "validated": validated.model_dump(),
+            "executed_next_item_id": executed_next_item_id,
+        }))
 
-    
+    def snapshot(self) -> tuple[int, int]:
+        """Position before a reply, for restore() if the reply cannot be stored."""
+        return len(self.system_events), len(self._pending)
+
+    def restore(self, snapshot: tuple[int, int]) -> None:
+        del self.system_events[snapshot[0]:]
+        del self._pending[snapshot[1]:]
+
     def to_dict(self) -> dict:
         """Return the current researcher-only interview record."""
 
@@ -286,7 +299,8 @@ class SessionRecorder:
             "content_source": self.guide.content_source,
             "started_at": self.started_at,
             "updated_at": _now(),
-            "finished": self.guide.is_finished(),
+            "status": session_status(self.guide),
+            "finished": self.guide.is_finished() and not getattr(self.guide, "ended_early", False),
             "paused": self.guide.paused,
             "historical_retrieval_consent": self.historical_retrieval_consent,
             "notice": (
@@ -300,8 +314,7 @@ class SessionRecorder:
             "session_id": self.session_id,
             "pseudonym": self.pseudonym,
         }
-        if self.guide.safety_paused:
-            item = self.guide.current_question()
+        if self.guide.safety_paused and (item := self.guide.current_question()):
             record["active_item"] = build_item_record(item, self.guide.item_turns, "paused")
         return record
 
@@ -310,17 +323,9 @@ class SessionRecorder:
 
         # EMSAG: 03.11.2026
         # Keep JSON backups and persist structured records through the repository when enabled.
-        if self.enabled:
-            os.makedirs(self.directory, exist_ok=True)
-
-            with open(self.file_path, "w", encoding="utf-8") as file:
-                json.dump(
-                    self.to_dict(),
-                    file,
-                    ensure_ascii=False,
-                    indent=2,
-                )
-
+        # V17 (MAGI-37): the database decides first. If the session was deleted or withdrawn, or
+        # the database cannot confirm it, no local file is written. The answers stay in memory
+        # and the next successful save writes all of them.
         if self.database_enabled:
             if not self.session_id:
                 raise RuntimeError(
@@ -332,4 +337,38 @@ class SessionRecorder:
                 guide=self.guide,
                 system_events=self.system_events,
                 metadata=self.metadata,
+                pending=list(self._pending),
             )
+            self._pending.clear()
+
+        if self.enabled:
+            try:
+                with locked_session(self.session_id) if self.database_enabled else nullcontext():
+                    self._write_file()
+            except SessionUnavailableError:
+                raise  # deleted or withdrawn in between
+            except Exception as exc:
+                if not self.database_enabled:
+                    raise
+                # The database already has the reply. Failing now would store it twice after the
+                # retry; the local copy follows with the next save.
+                print(f"[record] The local copy could not be written: {type(exc).__name__}")
+
+    def _write_file(self) -> None:
+        """Write next to the target and swap, so a crash never leaves half a record."""
+        os.makedirs(self.directory, exist_ok=True)
+        temporary = f"{self.file_path}.tmp"
+        with open(temporary, "w", encoding="utf-8") as file:
+            json.dump(
+                self.to_dict(),
+                file,
+                ensure_ascii=False,
+                indent=2,
+            )
+        os.replace(temporary, self.file_path)
+
+    def audio_allowed(self) -> bool:
+        """True while the participant's consent to audio recordings is valid."""
+        return self.metadata.get("audio_consent") is True and (
+            not self.database_enabled or has_audio_consent(self.session_id)
+        )

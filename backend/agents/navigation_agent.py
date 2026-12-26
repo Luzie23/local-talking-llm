@@ -40,6 +40,7 @@ class NavigationDecision(BaseModel):
 
 
 
+
 def decide_next_action(
     intent: str,
     sufficiency: str,
@@ -47,7 +48,7 @@ def decide_next_action(
     max_clarifications: int,
     next_step: str | None = None,
 ) -> NavigationDecision:
-    """Propose the next action using response-type-specific attempt counts."""
+    """Propose the next action using the configured follow-up budget."""
 
     valid_intents = {
         "answer",
@@ -61,10 +62,11 @@ def decide_next_action(
 
     if intent not in valid_intents:
         raise ValueError(f"Unknown intent: {intent!r}")
+
     if sufficiency not in valid_sufficiency:
         raise ValueError(f"Unknown sufficiency: {sufficiency!r}")
 
-    # EMSAG: Sufficient answers advance normally.
+    # Sufficient answers always advance.
     if intent == "answer" and sufficiency == "sufficient":
         return NavigationDecision(
             action="advance",
@@ -72,15 +74,7 @@ def decide_next_action(
             reason="Enough information to assess the item.",
         )
 
-    # EMSAG: Rephrase requests are unlimited.
-    if intent == "clarification_request":
-        return NavigationDecision(
-            action="rephrase",
-            question_mode="rephrase",
-            reason="Participant requests an explanation or reformulation.",
-        )
-
-    # EMSAG: Explicit refusal skips immediately.
+    # Explicit refusal is handled independently of the clarification budget.
     if intent == "refusal":
         return NavigationDecision(
             action="skip",
@@ -88,42 +82,47 @@ def decide_next_action(
             reason="Participant explicitly declined to answer.",
         )
 
+    # No follow-up is allowed when the configured budget is exhausted.
+    if intent == "clarification_request":
+        return NavigationDecision(
+            action="rephrase",
+            question_mode="rephrase",
+            reason="Participant requests an explanation or reformulation.",
+        )
+
+    # Allow one clarification for an ambiguous/incomplete answer, even when
+    # the configured legacy budget is zero. If it is still unresolved after
+    # that clarification, skip it. Other intents use their configured limit.
+    followup_limit = (
+        max(max_clarifications, 1)
+        if intent == "answer" and sufficiency in ("ambiguous", "insufficient")
+        else max_clarifications
+    )
+
+    if clarification_count >= followup_limit:
+        skip_reason = (
+            "cannot_answer"
+            if intent == "cannot_answer"
+            else "unresolved"
+        )
+        return NavigationDecision(
+            action="skip",
+            skip_reason=skip_reason,
+            reason="The configured follow-up budget has been exhausted.",
+        )
+
     if intent == "cannot_answer":
-
-        if clarification_count >= 1:
-            return NavigationDecision(
-                action="skip",
-                skip_reason="cannot_answer",
-                reason="Participant still cannot answer after one gentle follow-up.",
-            )
-
         return NavigationDecision(
             action="clarify",
             question_mode="gentle",
-            reason="First cannot-answer response; offer one gentle follow-up.",
+            reason="Offer one non-pressuring opportunity to answer.",
         )
 
-    # EMSAG: Off-topic/unclear gets one redirect.
     if intent in ("off_topic", "unclear"):
-        if clarification_count >= 1:
-            return NavigationDecision(
-                action="skip",
-                skip_reason="unresolved",
-                reason="Second unsuccessful off-topic/unclear response.",
-            )
-
         return NavigationDecision(
             action="clarify",
             question_mode="redirect",
-            reason="First off-topic/unclear response; redirect to the item.",
-        )
-
-    # EMSAG: Ambiguous/insufficient gets one clarification.
-    if clarification_count >= 1:
-        return NavigationDecision(
-            action="skip",
-            skip_reason="unresolved",
-            reason="Second unresolved answer; move on to the next item.",
+            reason="Bring the participant back to the current item.",
         )
 
     return NavigationDecision(

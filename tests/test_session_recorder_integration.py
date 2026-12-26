@@ -91,6 +91,14 @@ def test_session_recorder_persists_closed_and_active_items(
         enabled=True,
         database_enabled=True,
     )
+    
+    recorder.start(
+        study_mode="real_participant",
+        research_consent=True,
+        consent_version="integration-test-v1",
+        audio_consent=False,
+        database_enabled=True,
+    )
 
     assert recorder.session_id is not None
     assert recorder.participant_id is not None
@@ -217,7 +225,7 @@ def test_session_recorder_persists_closed_and_active_items(
         assert events[0].kind == "integration_test"
 
     # Verify JSON backup.
-    json_path = Path(recorder.path)
+    json_path = Path(recorder.file_path)
     assert json_path.exists()
 
     saved_json = json.loads(json_path.read_text(encoding="utf-8"))
@@ -232,6 +240,14 @@ def test_session_recorder_persists_paused_status(db_factory, tmp_path):
         guide=guide,
         directory=str(tmp_path),
         enabled=False,
+        database_enabled=True,
+    )
+
+    recorder.start(
+        study_mode="real_participant",
+        research_consent=True,
+        consent_version="integration-test-v1",
+        audio_consent=False,
         database_enabled=True,
     )
 
@@ -255,6 +271,14 @@ def test_session_recorder_persists_completed_status(db_factory, tmp_path):
         guide=guide,
         directory=str(tmp_path),
         enabled=False,
+        database_enabled=True,
+    )
+
+    recorder.start(
+        study_mode="real_participant",
+        research_consent=True,
+        consent_version="integration-test-v1",
+        audio_consent=False,
         database_enabled=True,
     )
 
@@ -297,8 +321,14 @@ def test_session_recorder_persists_historical_retrieval_consent(
         database_enabled=True,
     )
 
-    recorder.start(historical_retrieval_consent=True)
-
+    recorder.start(
+        study_mode="real_participant",
+        research_consent=True,
+        consent_version="integration-test-v1",
+        audio_consent=False,
+        historical_retrieval_consent=True,
+        database_enabled=True,
+    )
     with db_factory() as db:
         saved_session = db.get(InterviewSession, recorder.session_id)
 

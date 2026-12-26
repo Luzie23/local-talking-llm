@@ -4,7 +4,7 @@
 # Current-period questions keep the symptom-specific reference of the PDF.
 # Keep the IDs stable and bump guide_version when changing the flow or text.
 guide_id: diamond_mood_de
-guide_version: "1.5.02-v14.1"
+guide_version: "1.5.02-v18.1"
 title: DIAMOND-G – Bipolar I/II und Major Depression
 language: de
 behavior_profile: strict_clinical
@@ -16,6 +16,9 @@ source_bound_followups: true
 interaction_messages:
   acknowledge: Verstanden.
   redirect_acknowledge: Danke, dass Sie das ansprechen.
+  printed_question_intro: Damit ich Sie richtig verstehe, hier noch einmal die ursprüngliche Frage.
+  about_bot: Ich bin ein Computerprogramm, das dieses Interview führt, kein Mensch.
+  health_topic: Danke, dass Sie mir das sagen. Medizinische Fragen kann ich hier leider nicht beantworten.
   redirect_first: Wenn es für Sie passt, kommen wir noch einmal auf meine Frage zurück.
   skip_off_topic: Die Interviewfrage lassen wir fürs Erste offen. Gehen wir weiter.
   skip_refused: Das ist in Ordnung. Wir lassen die Frage aus.
@@ -28,15 +31,31 @@ interaction_messages:
   gentle_intro: Es ist in Ordnung, wenn Sie sich nicht sicher sind.
   clarify_binary: Wenn Sie an die eben gemeinte Zeit denken, trifft das auf Sie zu? Sie können es auch offenlassen.
   clarify_detail: Können Sie zu dem eben angesprochenen Punkt ein konkretes Beispiel nennen?
+  detail_intro: Danke. Dazu habe ich noch eine kurze Nachfrage.
   clarify_offer: Wenn Sie möchten, können Sie den Punkt offenlassen und wir gehen weiter.
+  explain_daily: Gemeint ist, ob das in dieser Zeit an fast jedem Tag so war. War das fast jeden Tag der Fall?
+  explain_observable: Gemeint ist, ob andere Menschen das an Ihnen sehen oder bemerken konnten. War das so?
+  explain_guilt_reason: Gemeint ist, was der Grund für Ihre Schuldgefühle war. Woran lag es aus Ihrer Sicht?
+  explain_harm_prevention: Gemeint ist, ob Sie dort aufgenommen wurden, damit Ihnen oder anderen nichts passiert. War das so?
+  explain_suspected_cause: Gemeint ist, ob Sie selbst oder Ihre Ärztin oder Ihr Arzt darin den Auslöser sehen. Ist das so?
+# Alternatives for replies to off-topic messages, used in turn so that no sentence repeats right away.
+message_alternatives:
+  redirect_acknowledge:
+    - Alles klar.
+    - Danke für Ihre Nachricht.
+  redirect_first:
+    - Dann würde ich gern noch einmal zu meiner Frage zurückkommen.
+    - Lassen Sie uns noch einmal auf die Frage schauen.
+    - Zurück zu unserem Gespräch.
+  skip_off_topic:
+    - Die letzte Frage lasse ich offen. Hier kommt die nächste.
+    - Dann machen wir mit der nächsten Frage weiter. Die letzte bleibt offen.
 acknowledgement_alternatives:
-  - Danke, das hilft mir für den weiteren Verlauf.
+  - Danke.
   - Ich verstehe.
-  - Gehen wir einen Schritt weiter.
-  - Das habe ich aufgenommen.
-  - Danke, dass Sie das so eingeordnet haben.
-  - In Ordnung, ich folge Ihnen.
-  - Ich habe Ihre Antwort erfasst.
+  - In Ordnung.
+  - Danke für die Einordnung.
+  - Okay, danke.
 content_source: >-
   DIAMOND-G v1.5.02 (PDF-Seiten 37–40, 46–60).
   © 2025 The Institute of Living/Hartford HealthCare Corporation.
@@ -108,11 +127,11 @@ sections:
         criterion_code: M_EXPANSIVE_CURRENT
         clarification_source: project
         clarification_text: >-
-          Hier geht es um das ungewöhnlich starke Gefühl, neue Vorhaben anpacken zu können. Kennen Sie dieses Gefühl auch aus dem letzten Monat?
+          Hier geht es darum, sich ungewöhnlich gut zu fühlen oder so stark oder fähig, neue Projekte zu beginnen. Kennen Sie eines dieser Gefühle auch aus dem letzten Monat?
         text: >-
           Haben Sie sich im letzten Monat (aktuelle Episode) so gefühlt?
         criterion: Expansive Stimmung im letzten Monat
-        intro: Denken Sie hier an die Frage nach dem Gefühl, ungewöhnlich stark oder fähig zu sein, neue Projekte zu beginnen.
+        intro: Denken Sie hier an die Frage nach dem Gefühl, ungewöhnlich gut, stark oder fähig zu sein, neue Projekte zu beginnen.
         intro_source: project
         binary_screen: true
         requires_screen_yes: M_EXPANSIVE
@@ -168,6 +187,8 @@ sections:
     episode_label: Zur Phase im letzten Monat.
     questions:
       - id: M_RECENT_DESCRIBE
+        clarification_source: project
+        clarification_text: "Erzählen Sie einfach in eigenen Worten, wie diese Phase war. Wie war Ihre Stimmung, und was ist Ihnen oder anderen aufgefallen?"
         intro_source: project
         source_page: 36
         criterion_code: M_RECENT_DESCRIBE
@@ -181,6 +202,8 @@ sections:
         probes:
           - Unterschied sich das sehr von dem, wie Sie normalerweise sind?
       - id: M_RECENT_DATES
+        clarification_source: project
+        clarification_text: "Gemeint ist der ungefähre Zeitraum dieser Phase. Wann hat sie angefangen, und wann war sie vorbei? Monat und Jahr genügen."
         date_range_from: M_RECENT_DESCRIBE
         source_page: 36
         criterion_code: M_RECENT_DATES
@@ -189,6 +212,8 @@ sections:
         criterion: >-
           Beginn und Ende | Phase im letzten Monat
       - id: M_RECENT_PERSIST
+        clarification_source: project
+        clarification_text: "Gemeint ist, ob diese Stimmung vom Anfang bis zum Ende der Phase da war. War das bei Ihnen so?"
         source_page: 36
         criterion_code: M_RECENT_PERSIST
         text: &m_persist >-
@@ -196,6 +221,8 @@ sections:
         criterion: >-
           Anhaltende gehobene, expansive oder reizbare Stimmung | Phase im letzten Monat
       - id: M_RECENT_ENERGY
+        clarification_source: project
+        clarification_text: "Gemeint ist, ob Sie in dieser Zeit deutlich mehr Energie hatten als an gewöhnlichen Tagen. War das so?"
         source_page: 36
         criterion_code: M_RECENT_ENERGY
         text: &m_energy >-
@@ -205,6 +232,8 @@ sections:
           Erhöhte Energie in derselben Phase | Phase im letzten Monat
         binary_screen: true
       - id: M_RECENT_ACTIVITY
+        clarification_source: project
+        clarification_text: "Gemeint ist, ob Sie in dieser Zeit deutlich mehr getan haben als sonst, zum Beispiel bei der Arbeit, im Haushalt oder bei eigenen Projekten. War das so?"
         source_page: 36
         criterion_code: M_RECENT_ACTIVITY
         text: &m_activity >-
@@ -227,16 +256,26 @@ sections:
           requires: {M_RECENT_CORE: ja}
           otherwise: M_PAST
       - id: M_RECENT_FUNCTION
+        clarification_source: project
+        clarification_text: "Gemeint ist, ob Sie wegen dieses Problems im Alltag schlechter zurechtkamen, zum Beispiel bei der Arbeit, in der Schule, in der Familie oder mit Freunden. War das so, und wie hat sich das gezeigt?"
+        closed_question: true
+        yes_needs_description: true
         text_source: pdf
         source_page: 37
         criterion_code: M_RECENT_FUNCTION
         text: &m_function >-
-          Mussten Hat dieses Problem (aktuell/in der Vergangenheit) Ihre Funktionsfähigkeit
+          Hat dieses Problem (aktuell/in der Vergangenheit) Ihre Funktionsfähigkeit
           beeinträchtigt, z. B. in der Schule oder bei der Arbeit, in Ihrem sozialen Leben, in
           Ihrer Familie oder bei der Erledigung von Dingen, die für Sie wichtig sind? Inwiefern?
         criterion: >-
           Beeinträchtigung durch die Episode | Phase im letzten Monat
       - id: M_RECENT_HOSPITAL
+        clarification_source: project
+        clarification_text: "Gemeint ist eine Behandlung im Krankenhaus wegen dieser Phase. Gab es das bei Ihnen?"
+        closed_question: true
+        required_details:
+          - kind: harm_prevention
+            question: "Wurde dieser Krankenhausaufenthalt durchgeführt, um Schaden für Sie selbst oder für andere zu verhindern?"
         source_page: 37
         criterion_code: M_RECENT_HOSPITAL
         text: &m_hospital >-
@@ -246,6 +285,10 @@ sections:
         probes:
           - Wurde dieser Krankenhausaufenthalt durchgeführt, um Schaden für Sie selbst oder für andere zu verhindern?
       - id: M_RECENT_BELIEFS
+        clarification_source: project
+        clarification_text: "Gemeint sind ungewöhnliche Überzeugungen, zum Beispiel eine besondere Beziehung zu einer berühmten Person zu haben, besondere Kräfte zu haben oder verfolgt zu werden. Gab es so etwas in dieser Zeit?"
+        closed_question: true
+        yes_needs_description: true
         source_page: 37
         criterion_code: M_RECENT_BELIEFS
         text: &m_beliefs >-
@@ -256,6 +299,9 @@ sections:
         criterion: >-
           Ungewöhnliche Überzeugungen während der Episode | Phase im letzten Monat
       - id: M_RECENT_VOICES
+        clarification_source: project
+        clarification_text: "Gemeint ist, ob Sie etwas gehört haben, zum Beispiel Stimmen, das andere Menschen nicht zu hören schienen. Gab es das in dieser Zeit?"
+        closed_question: true
         source_page: 37
         criterion_code: M_RECENT_VOICES
         text: &m_voices >-
@@ -264,6 +310,9 @@ sections:
         criterion: >-
           Ungewöhnliche Wahrnehmungen während der Episode | Phase im letzten Monat
       - id: M_RECENT_WEEK
+        clarification_source: project
+        clarification_text: "Gemeint ist, ob Sie sich eine Woche oder länger so gefühlt haben, und zwar fast jeden Tag und die meiste Zeit des Tages. War das so?"
+        closed_question: true
         source_page: 37
         criterion_code: M_RECENT_WEEK
         text: &m_week >-
@@ -272,6 +321,9 @@ sections:
         criterion: >-
           Einwöchige Dauer der affektiven Veränderungen | Phase im letzten Monat
       - id: M_RECENT_FOUR_DAYS
+        clarification_source: project
+        clarification_text: "Gemeint ist, ob Sie sich an vier oder mehr Tagen hintereinander so gefühlt haben, und zwar fast jeden Tag und die meiste Zeit des Tages. War das so?"
+        closed_question: true
         source_page: 38
         criterion_code: M_RECENT_FOUR_DAYS
         text: &m_four_days >-
@@ -280,6 +332,9 @@ sections:
         criterion: >-
           Vier aufeinanderfolgende Tage | Phase im letzten Monat
       - id: M_RECENT_GRANDIOSITY
+        clarification_source: project
+        clarification_text: "Gemeint ist, ob Sie sich in dieser Zeit wirklich gut gefühlt haben, so als hätten Sie besondere Fähigkeiten oder Kräfte oder wären besonders wichtig. War das so?"
+        closed_question: true
         intro_source: pdf
         source_page: 38
         criterion_code: M_RECENT_GRANDIOSITY
@@ -291,6 +346,9 @@ sections:
         intro: >-
           Haben Sie oder andere während dieser Episode(n) eine der folgenden Veränderungen an Ihnen festgestellt?
       - id: M_RECENT_SLEEP
+        clarification_source: project
+        clarification_text: "Gemeint ist, ob Ihnen in dieser Zeit viel weniger Schlaf als sonst gereicht hat und Sie sich trotzdem gut fühlten. War das so?"
+        closed_question: true
         source_page: 38
         criterion_code: M_RECENT_SLEEP
         text: &m_sleep >-
@@ -299,6 +357,9 @@ sections:
         criterion: >-
           Verringertes Schlafbedürfnis | Phase im letzten Monat
       - id: M_RECENT_TALK
+        clarification_source: project
+        clarification_text: "Gemeint ist, ob Sie in dieser Zeit mehr geredet haben als sonst oder kaum aufhören konnten zu reden. War das so?"
+        closed_question: true
         source_page: 38
         criterion_code: M_RECENT_TALK
         text: &m_talk >-
@@ -307,6 +368,9 @@ sections:
         criterion: >-
           Redseligkeit oder Rededrang | Phase im letzten Monat
       - id: M_RECENT_THOUGHTS
+        clarification_source: project
+        clarification_text: "Gemeint ist, ob Ihre Gedanken in dieser Zeit so schnell kamen, dass Sie ihnen kaum folgen konnten. War das so?"
+        closed_question: true
         source_page: 38
         criterion_code: M_RECENT_THOUGHTS
         text: &m_thoughts >-
@@ -315,6 +379,9 @@ sections:
         criterion: >-
           Ideenflucht oder Gedankenrasen | Phase im letzten Monat
       - id: M_RECENT_DISTRACTION
+        clarification_source: project
+        clarification_text: "Gemeint ist, ob Sie in dieser Zeit schnell von anderen Dingen abgelenkt wurden, zum Beispiel von Geräuschen oder neuen Einfällen. War das so?"
+        closed_question: true
         source_page: 38
         criterion_code: M_RECENT_DISTRACTION
         text: &m_distraction >-
@@ -322,6 +389,9 @@ sections:
         criterion: >-
           Ablenkbarkeit | Phase im letzten Monat
       - id: M_RECENT_MOTOR
+        clarification_source: project
+        clarification_text: "Gemeint ist, ob Sie in dieser Zeit mehr unternommen haben als sonst, mit anderen Menschen, in der Schule, bei der Arbeit oder sexuell, oder ob Sie kaum stillhalten konnten. War das so?"
+        closed_question: true
         source_page: 38
         criterion_code: M_RECENT_MOTOR
         text: &m_motor >-
@@ -331,6 +401,9 @@ sections:
         criterion: >-
           Zielgerichtete Aktivität oder psychomotorische Unruhe | Phase im letzten Monat
       - id: M_RECENT_RISK
+        clarification_source: project
+        clarification_text: "Gemeint sind Dinge, die schlecht für Sie ausgehen könnten, zum Beispiel sehr viel Geld auszugeben oder riskante Entscheidungen zu treffen. Haben Sie so etwas in dieser Zeit übermäßig getan?"
+        closed_question: true
         source_page: 38
         criterion_code: M_RECENT_RISK
         text: &m_risk >-
@@ -339,6 +412,9 @@ sections:
         criterion: >-
           Risikoreiche Aktivitäten | Phase im letzten Monat
       - id: M_RECENT_CHANGE
+        clarification_source: project
+        clarification_text: "Gemeint ist, ob Sie in dieser Zeit ganz anders waren als sonst. War das so?"
+        closed_question: true
         compares_with_baseline: true
         source_page: 38
         criterion_code: M_RECENT_CHANGE
@@ -347,6 +423,9 @@ sections:
         criterion: >-
           Eindeutige Veränderung gegenüber dem üblichen Verhalten | Phase im letzten Monat
       - id: M_RECENT_OBSERVED
+        clarification_source: project
+        clarification_text: "Gemeint ist, ob andere Menschen die Veränderung an Ihnen bemerkt haben oder sie hätten bemerken können. War das so?"
+        closed_question: true
         source_page: 39
         criterion_code: M_RECENT_OBSERVED
         text: &m_observed >-
@@ -355,6 +434,12 @@ sections:
         criterion: >-
           Beobachtbarkeit der Veränderungen durch andere | Phase im letzten Monat
       - id: M_RECENT_CAUSES
+        clarification_source: project
+        clarification_text: "Gemeint ist die Zeit kurz vor dem Beginn. Haben Sie da Ihre Medikamente verändert oder Drogen eingenommen, oder hatten Sie eine Krankheit oder Verletzung?"
+        closed_question: true
+        required_details:
+          - kind: suspected_cause
+            question: "Gibt es einen Grund zu der Annahme, dass dieses Problem durch ein medizinisches Problem, Drogen oder Medikamente verursacht wird?"
         source_page: 39
         criterion_code: M_RECENT_CAUSES
         text: &m_causes >-
@@ -391,6 +476,8 @@ sections:
           requires: {M_PAST: ja}
           otherwise: D_LOW_MOOD
       - id: M_PREVIOUS_DESCRIBE
+        clarification_source: project
+        clarification_text: "Erzählen Sie einfach in eigenen Worten, wie diese Phase war. Wie war Ihre Stimmung, und was ist Ihnen oder anderen aufgefallen?"
         intro_source: project
         source_page: 36
         criterion_code: M_PREVIOUS_DESCRIBE
@@ -403,6 +490,8 @@ sections:
         probes:
           - Unterschied sich das sehr von dem, wie Sie normalerweise sind?
       - id: M_PREVIOUS_DATES
+        clarification_source: project
+        clarification_text: "Gemeint ist der ungefähre Zeitraum dieser Phase. Wann hat sie angefangen, und wann war sie vorbei? Monat und Jahr genügen."
         date_range_from: M_PREVIOUS_DESCRIBE
         source_page: 36
         criterion_code: M_PREVIOUS_DATES
@@ -410,12 +499,16 @@ sections:
         criterion: >-
           Beginn und Ende | Schlimmste frühere Phase
       - id: M_PREVIOUS_PERSIST
+        clarification_source: project
+        clarification_text: "Gemeint ist, ob diese Stimmung vom Anfang bis zum Ende der Phase da war. War das bei Ihnen so?"
         source_page: 36
         criterion_code: M_PREVIOUS_PERSIST
         text: *m_persist
         criterion: >-
           Anhaltende gehobene, expansive oder reizbare Stimmung | Schlimmste frühere Phase
       - id: M_PREVIOUS_ENERGY
+        clarification_source: project
+        clarification_text: "Gemeint ist, ob Sie in dieser Zeit deutlich mehr Energie hatten als an gewöhnlichen Tagen. War das so?"
         source_page: 36
         criterion_code: M_PREVIOUS_ENERGY
         text: *m_energy
@@ -423,6 +516,8 @@ sections:
           Erhöhte Energie in derselben Phase | Schlimmste frühere Phase
         binary_screen: true
       - id: M_PREVIOUS_ACTIVITY
+        clarification_source: project
+        clarification_text: "Gemeint ist, ob Sie in dieser Zeit deutlich mehr getan haben als sonst, zum Beispiel bei der Arbeit, im Haushalt oder bei eigenen Projekten. War das so?"
         source_page: 36
         criterion_code: M_PREVIOUS_ACTIVITY
         text: *m_activity
@@ -443,6 +538,10 @@ sections:
           requires: {M_PREVIOUS_CORE: ja}
           otherwise: D_LOW_MOOD
       - id: M_PREVIOUS_FUNCTION
+        clarification_source: project
+        clarification_text: "Gemeint ist, ob Sie wegen dieses Problems im Alltag schlechter zurechtkamen, zum Beispiel bei der Arbeit, in der Schule, in der Familie oder mit Freunden. War das so, und wie hat sich das gezeigt?"
+        closed_question: true
+        yes_needs_description: true
         text_source: pdf
         source_page: 37
         criterion_code: M_PREVIOUS_FUNCTION
@@ -450,6 +549,12 @@ sections:
         criterion: >-
           Beeinträchtigung durch die Episode | Schlimmste frühere Phase
       - id: M_PREVIOUS_HOSPITAL
+        clarification_source: project
+        clarification_text: "Gemeint ist eine Behandlung im Krankenhaus wegen dieser Phase. Gab es das bei Ihnen?"
+        closed_question: true
+        required_details:
+          - kind: harm_prevention
+            question: "Wurde dieser Krankenhausaufenthalt durchgeführt, um Schaden für Sie selbst oder für andere zu verhindern?"
         source_page: 37
         criterion_code: M_PREVIOUS_HOSPITAL
         text: *m_hospital
@@ -458,30 +563,46 @@ sections:
         probes:
           - Wurde dieser Krankenhausaufenthalt durchgeführt, um Schaden für Sie selbst oder für andere zu verhindern?
       - id: M_PREVIOUS_BELIEFS
+        clarification_source: project
+        clarification_text: "Gemeint sind ungewöhnliche Überzeugungen, zum Beispiel eine besondere Beziehung zu einer berühmten Person zu haben, besondere Kräfte zu haben oder verfolgt zu werden. Gab es so etwas in dieser Zeit?"
+        closed_question: true
+        yes_needs_description: true
         source_page: 37
         criterion_code: M_PREVIOUS_BELIEFS
         text: *m_beliefs
         criterion: >-
           Ungewöhnliche Überzeugungen während der Episode | Schlimmste frühere Phase
       - id: M_PREVIOUS_VOICES
+        clarification_source: project
+        clarification_text: "Gemeint ist, ob Sie etwas gehört haben, zum Beispiel Stimmen, das andere Menschen nicht zu hören schienen. Gab es das in dieser Zeit?"
+        closed_question: true
         source_page: 37
         criterion_code: M_PREVIOUS_VOICES
         text: *m_voices
         criterion: >-
           Ungewöhnliche Wahrnehmungen während der Episode | Schlimmste frühere Phase
       - id: M_PREVIOUS_WEEK
+        clarification_source: project
+        clarification_text: "Gemeint ist, ob Sie sich eine Woche oder länger so gefühlt haben, und zwar fast jeden Tag und die meiste Zeit des Tages. War das so?"
+        closed_question: true
         source_page: 37
         criterion_code: M_PREVIOUS_WEEK
         text: *m_week
         criterion: >-
           Einwöchige Dauer der affektiven Veränderungen | Schlimmste frühere Phase
       - id: M_PREVIOUS_FOUR_DAYS
+        clarification_source: project
+        clarification_text: "Gemeint ist, ob Sie sich an vier oder mehr Tagen hintereinander so gefühlt haben, und zwar fast jeden Tag und die meiste Zeit des Tages. War das so?"
+        closed_question: true
         source_page: 38
         criterion_code: M_PREVIOUS_FOUR_DAYS
         text: *m_four_days
         criterion: >-
           Vier aufeinanderfolgende Tage | Schlimmste frühere Phase
       - id: M_PREVIOUS_GRANDIOSITY
+        clarification_source: project
+        clarification_text: "Gemeint ist, ob Sie sich in dieser Zeit wirklich gut gefühlt haben, so als hätten Sie besondere Fähigkeiten oder Kräfte oder wären besonders wichtig. War das so?"
+        closed_question: true
         intro_source: pdf
         source_page: 38
         criterion_code: M_PREVIOUS_GRANDIOSITY
@@ -491,42 +612,63 @@ sections:
         intro: >-
           Haben Sie oder andere während dieser Episode(n) eine der folgenden Veränderungen an Ihnen festgestellt?
       - id: M_PREVIOUS_SLEEP
+        clarification_source: project
+        clarification_text: "Gemeint ist, ob Ihnen in dieser Zeit viel weniger Schlaf als sonst gereicht hat und Sie sich trotzdem gut fühlten. War das so?"
+        closed_question: true
         source_page: 38
         criterion_code: M_PREVIOUS_SLEEP
         text: *m_sleep
         criterion: >-
           Verringertes Schlafbedürfnis | Schlimmste frühere Phase
       - id: M_PREVIOUS_TALK
+        clarification_source: project
+        clarification_text: "Gemeint ist, ob Sie in dieser Zeit mehr geredet haben als sonst oder kaum aufhören konnten zu reden. War das so?"
+        closed_question: true
         source_page: 38
         criterion_code: M_PREVIOUS_TALK
         text: *m_talk
         criterion: >-
           Redseligkeit oder Rededrang | Schlimmste frühere Phase
       - id: M_PREVIOUS_THOUGHTS
+        clarification_source: project
+        clarification_text: "Gemeint ist, ob Ihre Gedanken in dieser Zeit so schnell kamen, dass Sie ihnen kaum folgen konnten. War das so?"
+        closed_question: true
         source_page: 38
         criterion_code: M_PREVIOUS_THOUGHTS
         text: *m_thoughts
         criterion: >-
           Ideenflucht oder Gedankenrasen | Schlimmste frühere Phase
       - id: M_PREVIOUS_DISTRACTION
+        clarification_source: project
+        clarification_text: "Gemeint ist, ob Sie in dieser Zeit schnell von anderen Dingen abgelenkt wurden, zum Beispiel von Geräuschen oder neuen Einfällen. War das so?"
+        closed_question: true
         source_page: 38
         criterion_code: M_PREVIOUS_DISTRACTION
         text: *m_distraction
         criterion: >-
           Ablenkbarkeit | Schlimmste frühere Phase
       - id: M_PREVIOUS_MOTOR
+        clarification_source: project
+        clarification_text: "Gemeint ist, ob Sie in dieser Zeit mehr unternommen haben als sonst, mit anderen Menschen, in der Schule, bei der Arbeit oder sexuell, oder ob Sie kaum stillhalten konnten. War das so?"
+        closed_question: true
         source_page: 38
         criterion_code: M_PREVIOUS_MOTOR
         text: *m_motor
         criterion: >-
           Zielgerichtete Aktivität oder psychomotorische Unruhe | Schlimmste frühere Phase
       - id: M_PREVIOUS_RISK
+        clarification_source: project
+        clarification_text: "Gemeint sind Dinge, die schlecht für Sie ausgehen könnten, zum Beispiel sehr viel Geld auszugeben oder riskante Entscheidungen zu treffen. Haben Sie so etwas in dieser Zeit übermäßig getan?"
+        closed_question: true
         source_page: 38
         criterion_code: M_PREVIOUS_RISK
         text: *m_risk
         criterion: >-
           Risikoreiche Aktivitäten | Schlimmste frühere Phase
       - id: M_PREVIOUS_CHANGE
+        clarification_source: project
+        clarification_text: "Gemeint ist, ob Sie in dieser Zeit ganz anders waren als sonst. War das so?"
+        closed_question: true
         compares_with_baseline: true
         source_page: 38
         criterion_code: M_PREVIOUS_CHANGE
@@ -534,12 +676,21 @@ sections:
         criterion: >-
           Eindeutige Veränderung gegenüber dem üblichen Verhalten | Schlimmste frühere Phase
       - id: M_PREVIOUS_OBSERVED
+        clarification_source: project
+        clarification_text: "Gemeint ist, ob andere Menschen die Veränderung an Ihnen bemerkt haben oder sie hätten bemerken können. War das so?"
+        closed_question: true
         source_page: 39
         criterion_code: M_PREVIOUS_OBSERVED
         text: *m_observed
         criterion: >-
           Beobachtbarkeit der Veränderungen durch andere | Schlimmste frühere Phase
       - id: M_PREVIOUS_CAUSES
+        clarification_source: project
+        clarification_text: "Gemeint ist die Zeit kurz vor dem Beginn. Haben Sie da Ihre Medikamente verändert oder Drogen eingenommen, oder hatten Sie eine Krankheit oder Verletzung?"
+        closed_question: true
+        required_details:
+          - kind: suspected_cause
+            question: "Gibt es einen Grund zu der Annahme, dass dieses Problem durch ein medizinisches Problem, Drogen oder Medikamente verursacht wird?"
         source_page: 39
         criterion_code: M_PREVIOUS_CAUSES
         text: *m_causes
@@ -558,10 +709,10 @@ sections:
         ask: false
         source_page: 48
         note: Zusatzblock bei bestätigter früherer und verneinter Phase im letzten Monat.
-        answer_gate:
-          requires: {M_CURRENT: nein, M_PAST: ja}
-          otherwise: D_LOW_MOOD
+        episode_gate: {episode: M, otherwise: D_LOW_MOOD}
       - id: M_LAST_MONTH_DISTRESS
+        clarification_source: project
+        clarification_text: "Gemeint ist, wie stark Sie dieses Problem im letzten Monat belastet hat, zum Beispiel gar nicht, ein wenig, deutlich oder sehr stark."
         direct_distress_degree: true
         intro_source: project
         source_page: 48
@@ -579,6 +730,8 @@ sections:
           - Wenn Sie sich belastet fühlen, wie lange hält diese Belastung an?
           - Wie stark ist die Belastung, wenn Sie sie erleben?
       - id: M_LAST_MONTH_FUNCTION
+        clarification_source: project
+        clarification_text: "Gemeint ist, ob Sie wegen dieses Problems im letzten Monat im Alltag schlechter zurechtkamen, zum Beispiel bei der Arbeit, in der Schule, in der Familie oder mit Freunden. War das so, und wie hat sich das gezeigt?"
         source_page: 48
         criterion_code: M_LAST_MONTH_FUNCTION
         text: &last_month_function >-
@@ -605,6 +758,8 @@ sections:
           Anhaltend gedrückte Stimmung
         binary_screen: true
       - id: D_LOW_MOOD_CURRENT
+        clarification_source: project
+        clarification_text: "Gemeint ist die Zeit im letzten Monat bis heute. Traf das im letzten Monat auf Sie zu?"
         source_page: 45
         criterion_code: D_LOW_MOOD_CURRENT
         text: Haben Sie sich im letzten Monat (aktuelle Episode) so gefühlt?
@@ -614,6 +769,8 @@ sections:
         binary_screen: true
         requires_screen_yes: D_LOW_MOOD
       - id: D_CHRONIC_COMPARISON
+        clarification_source: project
+        clarification_text: "Gemeint ist, ob diese Zeit viel schlimmer war als die gedrückte Stimmung, die Sie schon länger kennen. War das so?"
         requires_screen_yes: D_LOW_MOOD
         source_page: 45
         text: War das viel schlimmer als Ihre normale Depression?
@@ -633,6 +790,8 @@ sections:
           Verlust von Interesse oder Freude an üblichen Aktivitäten
         binary_screen: true
       - id: D_LOSS_INTEREST_CURRENT
+        clarification_source: project
+        clarification_text: "Gemeint ist die Zeit im letzten Monat bis heute. Traf das im letzten Monat auf Sie zu?"
         source_page: 45
         criterion_code: D_LOSS_INTEREST_CURRENT
         text: Haben Sie sich im letzten Monat (aktuelle Episode) so gefühlt?
@@ -667,6 +826,8 @@ sections:
     episode_label: Zu den zwei Wochen in der Phase im letzten Monat.
     questions:
       - id: D_RECENT_DESCRIBE
+        clarification_source: project
+        clarification_text: "Erzählen Sie einfach in eigenen Worten, wie diese Phase war. Wie war Ihre Stimmung, und was ist Ihnen oder anderen aufgefallen?"
         intro_source: project
         source_page: 45
         criterion_code: D_RECENT_DESCRIBE
@@ -679,6 +840,8 @@ sections:
           eine längere Phase gab, denken Sie bei den Symptomfragen an die zwei Wochen, in denen
           die Beschwerden am stärksten waren.
       - id: D_RECENT_DATES
+        clarification_source: project
+        clarification_text: "Gemeint ist der ungefähre Zeitraum dieser Phase. Wann hat sie angefangen, und wann war sie vorbei? Monat und Jahr genügen."
         date_range_from: D_RECENT_DESCRIBE
         source_page: 45
         criterion_code: D_RECENT_DATES
@@ -687,6 +850,8 @@ sections:
         criterion: >-
           Beginn und Ende | Phase im letzten Monat
       - id: D_RECENT_CHANGE
+        clarification_source: project
+        clarification_text: "Gemeint ist, ob Sie in dieser Zeit ganz anders waren als sonst. War das so?"
         compares_with_baseline: true
         source_page: 45
         criterion_code: D_RECENT_CHANGE
@@ -695,6 +860,8 @@ sections:
         criterion: >-
           Veränderung gegenüber dem üblichen Befinden | Phase im letzten Monat
       - id: D_RECENT_PERSIST
+        clarification_source: project
+        clarification_text: "Gemeint ist, ob diese Stimmung vom Anfang bis zum Ende der Phase da war. War das bei Ihnen so?"
         source_page: 45
         criterion_code: D_RECENT_PERSIST
         text: &d_persist >-
@@ -702,6 +869,8 @@ sections:
         criterion: >-
           Anhaltende depressive Stimmung oder Interessenverlust | Phase im letzten Monat
       - id: D_RECENT_TWO_WEEKS
+        clarification_source: project
+        clarification_text: "Gemeint ist, ob Sie sich zwei Wochen oder länger fast jeden Tag so gefühlt haben. War das so?"
         source_page: 45
         criterion_code: D_RECENT_TWO_WEEKS
         text: &d_two_weeks >-
@@ -716,6 +885,8 @@ sections:
           requires: {D_RECENT_TWO_WEEKS: ja}
           otherwise: D_PAST
       - id: D_EPISODE_COUNT
+        clarification_source: project
+        clarification_text: "Gemeint ist, wie oft Sie in Ihrem Leben solche Phasen hatten. Eine ungefähre Zahl genügt."
         source_page: 45
         criterion_code: D_EPISODE_COUNT
         text: >-
@@ -724,6 +895,12 @@ sections:
         criterion: >-
           Anzahl der beschriebenen depressiven Phasen
       - id: D_RECENT_APPETITE
+        clarification_source: project
+        clarification_text: "Gemeint ist, ob Sie deutlich mehr oder weniger Appetit hatten als sonst oder ob sich Ihr Gewicht deutlich verändert hat. War das so?"
+        closed_question: true
+        required_details:
+          - kind: daily
+            question: "Trat die Veränderung des Appetits fast jeden Tag auf?"
         intro_source: pdf
         source_page: 46
         criterion_code: D_RECENT_APPETITE
@@ -735,6 +912,12 @@ sections:
         intro: >-
           Hatten Sie während des schlimmsten 2-wöchigen Zeitraums mit gedrückter Stimmung oder Verlust von Interesse oder Freude auch eines der folgenden Probleme?
       - id: D_RECENT_SLEEP
+        clarification_source: project
+        clarification_text: "Gemeint ist, ob Sie schlecht ein- oder durchgeschlafen haben oder tagsüber zu viel geschlafen haben. War das so?"
+        closed_question: true
+        required_details:
+          - kind: daily
+            question: "War das fast jeden Tag der Fall?"
         source_page: 46
         criterion_code: D_RECENT_SLEEP
         text: &d_sleep >-
@@ -743,6 +926,14 @@ sections:
         criterion: >-
           Schlaf im selben Zweiwochenzeitraum | Phase im letzten Monat
       - id: D_RECENT_MOTOR
+        clarification_source: project
+        clarification_text: "Gemeint ist, ob Sie so unruhig waren, dass Sie kaum stillhalten konnten, oder ob Sie sich langsamer bewegt haben als sonst. War das so?"
+        closed_question: true
+        required_details:
+          - kind: observable
+            question: "War dies etwas, was anderen auffallen würde?"
+          - kind: daily
+            question: "War das fast jeden Tag der Fall?"
         source_page: 46
         criterion_code: D_RECENT_MOTOR
         text: &d_motor >-
@@ -752,6 +943,12 @@ sections:
         criterion: >-
           Psychomotorik im selben Zweiwochenzeitraum | Phase im letzten Monat
       - id: D_RECENT_ENERGY
+        clarification_source: project
+        clarification_text: "Gemeint ist, ob Sie sich in dieser Zeit müde oder kraftlos gefühlt haben. War das so?"
+        closed_question: true
+        required_details:
+          - kind: daily
+            question: "War das fast jeden Tag der Fall?"
         source_page: 46
         criterion_code: D_RECENT_ENERGY
         text: &d_energy >-
@@ -760,6 +957,14 @@ sections:
         criterion: >-
           Energie im selben Zweiwochenzeitraum | Phase im letzten Monat
       - id: D_RECENT_GUILT
+        clarification_source: project
+        clarification_text: "Gemeint ist, ob Sie sich wertlos oder sehr schuldig gefühlt haben. War das so?"
+        closed_question: true
+        required_details:
+          - kind: guilt_reason
+            question: "Weshalb haben Sie sich schuldig gefühlt?"
+          - kind: daily
+            question: "War das fast jeden Tag der Fall?"
         source_page: 46
         criterion_code: D_RECENT_GUILT
         text: &d_guilt >-
@@ -768,6 +973,12 @@ sections:
         criterion: >-
           Wertlosigkeit oder Schuld im selben Zweiwochenzeitraum | Phase im letzten Monat
       - id: D_RECENT_FOCUS
+        clarification_source: project
+        clarification_text: "Gemeint ist, ob Ihnen das Denken, die Konzentration oder Entscheidungen schwerfielen. War das so?"
+        closed_question: true
+        required_details:
+          - kind: daily
+            question: "War das fast jeden Tag der Fall?"
         source_page: 46
         criterion_code: D_RECENT_FOCUS
         text: &d_focus >-
@@ -776,6 +987,9 @@ sections:
         criterion: >-
           Konzentration und Entscheidungen im selben Zweiwochenzeitraum | Phase im letzten Monat
       - id: D_RECENT_SUICIDALITY
+        clarification_source: project
+        clarification_text: "Gemeint ist, ob Sie oft an den Tod gedacht haben, ob Sie überhaupt einmal an Suizid gedacht haben und ob Sie jemals geplant oder versucht haben, sich umzubringen. Gab es etwas davon?"
+        closed_question: true
         source_page: 46
         criterion_code: D_RECENT_SUICIDALITY
         text: &d_suicidality >-
@@ -785,11 +999,16 @@ sections:
           Todesgedanken, Suizidgedanken, Pläne oder Versuche | Phase im letzten Monat
         safety_relevant: true
       - id: D_RECENT_SYMPTOMS_CURRENT
+        clarification_source: project
+        clarification_text: "Gemeint ist die Zeit im letzten Monat bis heute. Traf das im letzten Monat auf Sie zu?"
         source_page: 46
         text: Haben Sie sich im letzten Monat (aktuelle Episode) so gefühlt?
         criterion: Bezug der berichteten Symptome zum letzten Monat
         binary_screen: true
       - id: D_RECENT_DISTRESS
+        clarification_source: project
+        clarification_text: "Gemeint ist, wie stark Sie dieses Problem belastet hat, zum Beispiel gar nicht, ein wenig, deutlich oder sehr stark."
+        direct_distress_degree: true
         source_page: 46
         criterion_code: D_RECENT_DISTRESS
         text: &d_distress >-
@@ -801,6 +1020,10 @@ sections:
           - Wenn Sie sich belastet fühlen, wie lange hält diese Belastung an?
           - Wie stark ist die Belastung, wenn Sie sie erleben?
       - id: D_RECENT_FUNCTION
+        clarification_source: project
+        clarification_text: "Gemeint ist, ob Sie wegen dieses Problems im Alltag schlechter zurechtkamen, zum Beispiel bei der Arbeit, in der Schule, in der Familie oder mit Freunden. War das so, und wie hat sich das gezeigt?"
+        closed_question: true
+        yes_needs_description: true
         source_page: 47
         criterion_code: D_RECENT_FUNCTION
         text: &d_function >-
@@ -813,6 +1036,12 @@ sections:
           - Vermeiden/vermieden Sie aufgrund dieser Probleme bestimmte Aktivitäten oder Situationen?
           - Beeinträchtig(t)en diese Probleme Ihre Fähigkeit, sich auf notwendige Aufgaben zu konzentrieren?
       - id: D_RECENT_CAUSES
+        clarification_source: project
+        clarification_text: "Gemeint ist die Zeit kurz vor dem Beginn. Haben Sie da Ihre Medikamente verändert oder Drogen eingenommen, oder hatten Sie eine Krankheit oder Verletzung?"
+        closed_question: true
+        required_details:
+          - kind: suspected_cause
+            question: "Gibt es einen Grund zu der Annahme, dass dieses Problem durch ein medizinisches Problem, Drogen oder Medikamente verursacht wird?"
         source_page: 47
         criterion_code: D_RECENT_CAUSES
         text: &d_causes >-
@@ -849,6 +1078,8 @@ sections:
           requires: {D_PAST: ja}
           otherwise: D_LAST_MONTH_GATE
       - id: D_PREVIOUS_DESCRIBE
+        clarification_source: project
+        clarification_text: "Erzählen Sie einfach in eigenen Worten, wie diese Phase war. Wie war Ihre Stimmung, und was ist Ihnen oder anderen aufgefallen?"
         intro_source: project
         source_page: 45
         criterion_code: D_PREVIOUS_DESCRIBE
@@ -859,6 +1090,8 @@ sections:
           Beziehen Sie die nächsten Antworten bitte auf die stärkste frühere Phase. Denken Sie
           bei den Symptomfragen an dieselben zwei Wochen.
       - id: D_PREVIOUS_DATES
+        clarification_source: project
+        clarification_text: "Gemeint ist der ungefähre Zeitraum dieser Phase. Wann hat sie angefangen, und wann war sie vorbei? Monat und Jahr genügen."
         date_range_from: D_PREVIOUS_DESCRIBE
         source_page: 45
         criterion_code: D_PREVIOUS_DATES
@@ -866,6 +1099,8 @@ sections:
         criterion: >-
           Beginn und Ende | Schlimmste frühere Phase
       - id: D_PREVIOUS_CHANGE
+        clarification_source: project
+        clarification_text: "Gemeint ist, ob Sie in dieser Zeit ganz anders waren als sonst. War das so?"
         compares_with_baseline: true
         source_page: 45
         criterion_code: D_PREVIOUS_CHANGE
@@ -873,12 +1108,16 @@ sections:
         criterion: >-
           Veränderung gegenüber dem üblichen Befinden | Schlimmste frühere Phase
       - id: D_PREVIOUS_PERSIST
+        clarification_source: project
+        clarification_text: "Gemeint ist, ob diese Stimmung vom Anfang bis zum Ende der Phase da war. War das bei Ihnen so?"
         source_page: 45
         criterion_code: D_PREVIOUS_PERSIST
         text: *d_persist
         criterion: >-
           Anhaltende depressive Stimmung oder Interessenverlust | Schlimmste frühere Phase
       - id: D_PREVIOUS_TWO_WEEKS
+        clarification_source: project
+        clarification_text: "Gemeint ist, ob Sie sich zwei Wochen oder länger fast jeden Tag so gefühlt haben. War das so?"
         source_page: 45
         criterion_code: D_PREVIOUS_TWO_WEEKS
         text: *d_two_weeks
@@ -892,6 +1131,8 @@ sections:
           requires: {D_PREVIOUS_TWO_WEEKS: ja}
           otherwise: D_LAST_MONTH_GATE
       - id: D_PREVIOUS_EPISODE_COUNT
+        clarification_source: project
+        clarification_text: "Gemeint ist, wie oft Sie in Ihrem Leben solche Phasen hatten. Eine ungefähre Zahl genügt."
         source_page: 45
         criterion_code: D_PREVIOUS_EPISODE_COUNT
         text: >-
@@ -900,6 +1141,12 @@ sections:
         criterion: >-
           Anzahl der beschriebenen depressiven Phasen
       - id: D_PREVIOUS_APPETITE
+        clarification_source: project
+        clarification_text: "Gemeint ist, ob Sie deutlich mehr oder weniger Appetit hatten als sonst oder ob sich Ihr Gewicht deutlich verändert hat. War das so?"
+        closed_question: true
+        required_details:
+          - kind: daily
+            question: "Trat die Veränderung des Appetits fast jeden Tag auf?"
         intro_source: pdf
         source_page: 46
         criterion_code: D_PREVIOUS_APPETITE
@@ -909,30 +1156,64 @@ sections:
         intro: >-
           Hatten Sie während des schlimmsten 2-wöchigen Zeitraums mit gedrückter Stimmung oder Verlust von Interesse oder Freude auch eines der folgenden Probleme?
       - id: D_PREVIOUS_SLEEP
+        clarification_source: project
+        clarification_text: "Gemeint ist, ob Sie schlecht ein- oder durchgeschlafen haben oder tagsüber zu viel geschlafen haben. War das so?"
+        closed_question: true
+        required_details:
+          - kind: daily
+            question: "War das fast jeden Tag der Fall?"
         source_page: 46
         criterion_code: D_PREVIOUS_SLEEP
         text: *d_sleep
         criterion: >-
           Schlaf im selben Zweiwochenzeitraum | Schlimmste frühere Phase
       - id: D_PREVIOUS_MOTOR
+        clarification_source: project
+        clarification_text: "Gemeint ist, ob Sie so unruhig waren, dass Sie kaum stillhalten konnten, oder ob Sie sich langsamer bewegt haben als sonst. War das so?"
+        closed_question: true
+        required_details:
+          - kind: observable
+            question: "War dies etwas, was anderen auffallen würde?"
+          - kind: daily
+            question: "War das fast jeden Tag der Fall?"
         source_page: 46
         criterion_code: D_PREVIOUS_MOTOR
         text: *d_motor
         criterion: >-
           Psychomotorik im selben Zweiwochenzeitraum | Schlimmste frühere Phase
       - id: D_PREVIOUS_ENERGY
+        clarification_source: project
+        clarification_text: "Gemeint ist, ob Sie sich in dieser Zeit müde oder kraftlos gefühlt haben. War das so?"
+        closed_question: true
+        required_details:
+          - kind: daily
+            question: "War das fast jeden Tag der Fall?"
         source_page: 46
         criterion_code: D_PREVIOUS_ENERGY
         text: *d_energy
         criterion: >-
           Energie im selben Zweiwochenzeitraum | Schlimmste frühere Phase
       - id: D_PREVIOUS_GUILT
+        clarification_source: project
+        clarification_text: "Gemeint ist, ob Sie sich wertlos oder sehr schuldig gefühlt haben. War das so?"
+        closed_question: true
+        required_details:
+          - kind: guilt_reason
+            question: "Weshalb haben Sie sich schuldig gefühlt?"
+          - kind: daily
+            question: "War das fast jeden Tag der Fall?"
         source_page: 46
         criterion_code: D_PREVIOUS_GUILT
         text: *d_guilt
         criterion: >-
           Wertlosigkeit oder Schuld im selben Zweiwochenzeitraum | Schlimmste frühere Phase
       - id: D_PREVIOUS_FOCUS
+        clarification_source: project
+        clarification_text: "Gemeint ist, ob Ihnen das Denken, die Konzentration oder Entscheidungen schwerfielen. War das so?"
+        closed_question: true
+        required_details:
+          - kind: daily
+            question: "War das fast jeden Tag der Fall?"
         source_page: 46
         criterion_code: D_PREVIOUS_FOCUS
         text: *d_focus
@@ -940,6 +1221,9 @@ sections:
           Konzentration und Entscheidungen im selben Zweiwochenzeitraum | Schlimmste frühere
           Phase
       - id: D_PREVIOUS_SUICIDALITY
+        clarification_source: project
+        clarification_text: "Gemeint ist, ob Sie oft an den Tod gedacht haben, ob Sie überhaupt einmal an Suizid gedacht haben und ob Sie jemals geplant oder versucht haben, sich umzubringen. Gab es etwas davon?"
+        closed_question: true
         source_page: 46
         criterion_code: D_PREVIOUS_SUICIDALITY
         text: *d_suicidality
@@ -947,12 +1231,17 @@ sections:
           Todesgedanken, Suizidgedanken, Pläne oder Versuche | Schlimmste frühere Phase
         safety_relevant: true
       - id: D_PREVIOUS_SYMPTOMS_CURRENT
+        clarification_source: project
+        clarification_text: "Gemeint ist die Zeit im letzten Monat bis heute. Traf das im letzten Monat auf Sie zu?"
         optional_followup_answered_by: D_RECENT_SYMPTOMS_CURRENT
         source_page: 46
         text: Haben Sie sich im letzten Monat (aktuelle Episode) so gefühlt?
         criterion: Bezug der berichteten Symptome zum letzten Monat
         binary_screen: true
       - id: D_PREVIOUS_DISTRESS
+        clarification_source: project
+        clarification_text: "Gemeint ist, wie stark Sie dieses Problem belastet hat, zum Beispiel gar nicht, ein wenig, deutlich oder sehr stark."
+        direct_distress_degree: true
         source_page: 46
         criterion_code: D_PREVIOUS_DISTRESS
         text: *d_distress
@@ -963,6 +1252,10 @@ sections:
           - Wenn Sie sich belastet fühlen, wie lange hält diese Belastung an?
           - Wie stark ist die Belastung, wenn Sie sie erleben?
       - id: D_PREVIOUS_FUNCTION
+        clarification_source: project
+        clarification_text: "Gemeint ist, ob Sie wegen dieses Problems im Alltag schlechter zurechtkamen, zum Beispiel bei der Arbeit, in der Schule, in der Familie oder mit Freunden. War das so, und wie hat sich das gezeigt?"
+        closed_question: true
+        yes_needs_description: true
         source_page: 47
         criterion_code: D_PREVIOUS_FUNCTION
         text: *d_function
@@ -972,6 +1265,12 @@ sections:
           - Vermeiden/vermieden Sie aufgrund dieser Probleme bestimmte Aktivitäten oder Situationen?
           - Beeinträchtig(t)en diese Probleme Ihre Fähigkeit, sich auf notwendige Aufgaben zu konzentrieren?
       - id: D_PREVIOUS_CAUSES
+        clarification_source: project
+        clarification_text: "Gemeint ist die Zeit kurz vor dem Beginn. Haben Sie da Ihre Medikamente verändert oder Drogen eingenommen, oder hatten Sie eine Krankheit oder Verletzung?"
+        closed_question: true
+        required_details:
+          - kind: suspected_cause
+            question: "Gibt es einen Grund zu der Annahme, dass dieses Problem durch ein medizinisches Problem, Drogen oder Medikamente verursacht wird?"
         source_page: 47
         criterion_code: D_PREVIOUS_CAUSES
         text: *d_causes
@@ -990,10 +1289,10 @@ sections:
         ask: false
         source_page: 56
         note: Zusatzblock bei bestätigter früherer Phase und verneinter Phase im letzten Monat.
-        answer_gate:
-          requires: {D_CURRENT: nein, D_PAST: ja, D_PREVIOUS_TWO_WEEKS: ja}
-          otherwise: M_EPISODE_REVIEW
+        episode_gate: {episode: D, otherwise: M_EPISODE_REVIEW}
       - id: D_LAST_MONTH_DISTRESS
+        clarification_source: project
+        clarification_text: "Gemeint ist, wie stark Sie dieses Problem im letzten Monat belastet hat, zum Beispiel gar nicht, ein wenig, deutlich oder sehr stark."
         direct_distress_degree: true
         intro_source: project
         source_page: 56
@@ -1010,6 +1309,8 @@ sections:
           - Wenn Sie sich belastet fühlen, wie lange hält diese Belastung an?
           - Wie stark ist die Belastung, wenn Sie sie erleben?
       - id: D_LAST_MONTH_FUNCTION
+        clarification_source: project
+        clarification_text: "Gemeint ist, ob Sie wegen dieses Problems im letzten Monat im Alltag schlechter zurechtkamen, zum Beispiel bei der Arbeit, in der Schule, in der Familie oder mit Freunden. War das so, und wie hat sich das gezeigt?"
         source_page: 57
         criterion_code: D_LAST_MONTH_FUNCTION
         text: *last_month_function
@@ -1048,6 +1349,36 @@ sections:
         ask: false
         not_asked_reason: clinical_review
         note: Vorrang von Bipolar I sowie Vorliegen hypomaner und depressiver Episoden fachlich prüfen.
+      # Printed page 52. Asked only if the clinician confirms Bipolar II and page 48 did not cover it.
+      - id: B2_LAST_MONTH_DISTRESS
+        clarification_source: project
+        clarification_text: "Gemeint ist, wie stark Sie dieses Problem im letzten Monat belastet hat, zum Beispiel gar nicht, ein wenig, deutlich oder sehr stark."
+        direct_distress_degree: true
+        intro_source: project
+        source_page: 52
+        criterion_code: B2_LAST_MONTH_DISTRESS
+        text: >-
+          Wie sehr hat Sie dieses Problem im letzten Monat gestört oder belastet?
+        criterion: >-
+          Aktuelle Belastung durch die früheren hypomanen Phasen
+        intro: >-
+          Die nächsten beiden Fragen beziehen sich auf die Belastung durch die früheren Phasen im
+          letzten Monat.
+        probes:
+          - Wie oft fühlen Sie sich belastet?
+          - Wenn Sie sich belastet fühlen, wie lange hält diese Belastung an?
+          - Wie stark ist die Belastung, wenn Sie sie erleben?
+      - id: B2_LAST_MONTH_FUNCTION
+        clarification_source: project
+        clarification_text: "Gemeint ist, ob Sie wegen dieses Problems im letzten Monat im Alltag schlechter zurechtkamen, zum Beispiel bei der Arbeit, in der Schule, in der Familie oder mit Freunden. War das so, und wie hat sich das gezeigt?"
+        source_page: 52
+        criterion_code: B2_LAST_MONTH_FUNCTION
+        text: *last_month_function
+        criterion: >-
+          Aktuelle Beeinträchtigung durch diese Phasen
+        probes:
+          - Vermeiden Sie aufgrund dieser Probleme bestimmte Aktivitäten oder Situationen?
+          - Beeinträchtigen diese Probleme Ihre Fähigkeit, sich auf notwendige Aufgaben zu konzentrieren?
       - id: MAJOR_DEPRESSION_REVIEW
         source_page: 56
         criterion: >-

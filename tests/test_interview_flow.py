@@ -115,7 +115,7 @@ class FlowTestBase(unittest.TestCase):
 
     def say(self, text):
         """Send one participant message to /api/chat and return the JSON reply."""
-        res = self.client.post("/api/chat", json={"text": text})
+        res = self.client.post("/api/chat", json={"text": text, "session_id": app_module.recorder.session_id})
         self.assertEqual(res.status_code, 200)
         return res.get_json()
 
@@ -201,7 +201,7 @@ class TestClarifications(FlowTestBase):
             self.assertNotIn(Q1, r["response"])
             responses.append(r["response"])
         self.assertEqual(responses[0], QUESTION_AGENT_REPLIES["did not understand"])
-        self.assertNotIn(responses[0], responses[1:])
+        self.assertEqual(len(responses), len(set(responses)))
 
         self.assertEqual(self.records(), [])
         self.assertEqual(app_module.interview.current_clarification_count(), 3)
@@ -305,11 +305,13 @@ class TestModelFailures(FlowTestBase):
         self.assertIn("pausiert", r["response"])
         self.assertEqual(self.records(), [])  # nothing recorded as a participant result
         events = self.saved_record()["system_events"]
-        self.assertEqual(len(events), 3)
-        self.assertTrue(all(e["kind"] == "judgment_failure" for e in events))
-        # Recovery: model back, interview still paused until restarted.
-        self.model.mode = "ok"
+        self.assertEqual([e["kind"] for e in events], ["judgment_failure"] * 3 + ["technical_pause"])
+        # Still broken: the next message pauses again at once.
         self.assertIn("pausiert", self.say("Gut.")["response"])
+        self.assertEqual(self.current(), "dep_01")
+        # Recovery (MAGI-38): model back, the same answer is accepted without a restart.
+        self.model.mode = "ok"
+        self.assertIn(Q2, self.say("Gut.")["response"])
 
     def test_temporary_failure_then_success_continues_normally(self):
         """Temporary failure then success continues normally."""

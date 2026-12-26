@@ -21,6 +21,7 @@ See the project's README for the full list of command-line options
 before running the voice condition for the first time.
 """
 import argparse
+import functools
 import json
 import os
 import re
@@ -44,12 +45,15 @@ import llm_provider
 import safety_check
 import study_settings
 from behavior_profiles import load_behavior_profile
-from interview_guide import InterviewGuide, explicit_yes_no
+from interview_guide import InterviewGuide
 from session_record import SessionRecorder
+from backend.database.recorder_repository import SessionUnavailableError, session_status
 
 # Agent workflow (Judgment / Navigation / Question Agents, coordinated by
 # the Orchestrator) — see backend/agents/interview_orchestrator.py.
-from agents.interview_orchestrator import handle_turn
+from agents.interview_orchestrator import (
+    end_interview_early, handle_turn, is_clarification_request, mixes_request_with_more, save_safety_pause,
+)
 # --- Load study settings (see study_content/study_settings.yaml) ---------
 # Loaded before the command-line options below, so that e.g. --language has
 # a sensible default coming from the researcher-editable settings file
@@ -121,6 +125,7 @@ interview = InterviewGuide(_guide_filename)
 # Initialize the recorder without creating a database session before an interview starts.
 recorder = SessionRecorder(interview, database_enabled=False)
 recorder.database_enabled = True
+_interview_lock = threading.RLock()
 
 # --- Load the behavior profile the guide asks for (see study_content/prompts/) ---
 # This decides both the tone/strictness instructions and how the next fixed
@@ -226,26 +231,51 @@ def process_answer(answer_text: str, *, safety_flag: bool = False) -> list[dict]
     item = interview.current_question()
     if interview.safety_paused:
         return _tag_sentences(interview.safety_pause_message, "feedback")
+    # V17: on a safety item only a recognisable denial continues without a pause.
+    # Skipping and asking what the question means stay possible.
+    safety_item = bool(item and item["safety_relevant"])
+    safety_status = safety_check.safety_item_status(answer_text) if safety_item else None
+    if safety_item and not safety_flag and is_clarification_request(answer_text, item["text"]):
+        safety_status = "open"
+    elif safety_status == "open" and mixes_request_with_more(answer_text, item["text"]):
+        # V18: "Ich verstehe die Frage nicht, ich habe ..." may contain a disclosure.
+        safety_status = "concern"
     if item and interview.safety_pause_message and (
-        safety_flag or (item["safety_relevant"] and explicit_yes_no(answer_text) == "ja")
+        safety_status == "concern" or (safety_flag and safety_status not in ("denied", "partial"))
     ):
         interview.record_participant_turn(answer_text)
         interview.paused = True
         interview.safety_paused = True
         recorder.log_system_event(
             item["id"], "safety_pause",
-            "Configured keyword matched." if safety_flag else "Affirmative answer to a safety item.",
+            "Configured keyword matched." if safety_flag else "Affirmative or unclear answer to a safety item.",
         )
-        recorder.save()
+        save_safety_pause(recorder)
         return _tag_sentences(interview.safety_pause_message, "feedback")
 
-    outcome = handle_turn(
-        llm,
-        interview,
-        recorder,
-        answer_text,
-        acknowledge=None if interview.evidence_screening else _acknowledge,
-    )
+    # V17 (MAGI-38): a reply counts completely or not at all.
+    before = interview.snapshot(), recorder.snapshot()
+    try:
+        outcome = handle_turn(
+            llm,
+            interview,
+            recorder,
+            answer_text,
+            acknowledge=None if interview.evidence_screening else _acknowledge,
+        )
+    except Exception as exc:
+        # Otherwise the next message would be stored under a question nobody has seen.
+        interview.restore(before[0])
+        recorder.restore(before[1])
+        recorder.log_system_event(item["id"] if item else None, "reply_not_stored", type(exc).__name__)
+        # V17: a technical failure must not hide the help notice on a safety answer.
+        if not (interview.safety_pause_message and (safety_item or safety_flag)):
+            raise
+        interview.record_participant_turn(answer_text)
+        interview.paused = interview.safety_paused = True
+        recorder.log_system_event(item["id"], "safety_pause", f"Technical failure ({type(exc).__name__}) on a safety answer.")
+        save_safety_pause(recorder)
+        return _tag_sentences(interview.safety_pause_message, "feedback")
     print(f"[agents] trace={json.dumps(outcome.trace, ensure_ascii=False, default=str)}")
 
     pieces = _tag_sentences(outcome.feedback, "feedback")
@@ -267,7 +297,11 @@ def process_answer(answer_text: str, *, safety_flag: bool = False) -> list[dict]
             elif item and item["text_source"] != "study_control" and label and (
                 item["repeat_in_other_items"] or label != item["episode_label"]
             ):
-                pieces += _tag_sentences(label, "feedback")
+                # V17: name the episode when it changes and at a printed block start,
+                # not in front of every single question.
+                if label != interview.shown_episode_label or item["intro_source"] == "pdf":
+                    pieces += _tag_sentences(label, "feedback")
+                interview.shown_episode_label = label
         pieces += _tag_sentences(outcome.next_text, outcome.next_kind)
     return pieces
 
@@ -311,11 +345,12 @@ def _start_new_session(
     recorder.metadata.update({
         "model_name": args.model or (
             "gemma3:4b" if args.provider == "ollama" else "MiniMax-M2.7"
+            #"gemma3:latest" if args.provider == "ollama" else "MiniMax-M2.7"
         ),
         "model_provider": args.provider,
         "model_temperature": args.temperature,
         "prompt_version": "v1",
-        "application_version": "V14",
+        "application_version": "V18",
     })
 
     recorder.save()
@@ -397,14 +432,21 @@ def create_interview_session_endpoint():
             return jsonify({"error": "Audio consent is required for speech interviews."}), 403
 
     try:
-        _start_new_session(
-            participant_code=participant_code,
-            historical_retrieval_consent=historical_retrieval_consent,
-            research_consent=research_consent,
-            audio_consent=audio_consent,
-            consent_version=consent_version,
-            experimental_condition=experimental_condition,
-        )
+        with _interview_lock:
+            _start_new_session(
+                participant_code=participant_code,
+                historical_retrieval_consent=historical_retrieval_consent,
+                research_consent=research_consent,
+                audio_consent=audio_consent,
+                consent_version=consent_version,
+                experimental_condition=experimental_condition,
+            )
+            # Read inside the lock: another window may start the next interview right after it.
+            started = {
+                "success": True,
+                "session_id": recorder.session_id,
+                "participant_code": recorder.generated_participant_code,
+            }
     except (ValueError, RuntimeError) as exc:
         return jsonify({"error": str(exc)}), 400
     except Exception:
@@ -413,11 +455,7 @@ def create_interview_session_endpoint():
             "error": "Could not create interview session."
         }), 500
 
-    return jsonify({
-        "success": True,
-        "session_id": recorder.session_id,
-        "participant_code": recorder.generated_participant_code,
-    })
+    return jsonify(started)
 
 
 @app.route("/api/interview/start/audio", methods=["GET"])
@@ -450,7 +488,66 @@ def interview_start_audio_endpoint():
     return jsonify({"pieces": pieces})
 
 
+STALE_SESSION_MESSAGE = (
+    "Dieses Interview ist nicht mehr aktiv, weil in einem anderen Fenster ein neues gestartet wurde."
+)
+
+
+def _failed_reply(exc: Exception):
+    """The reply was not stored and the same question is still open."""
+    app.logger.error("The reply was not stored: %s", type(exc).__name__, exc_info=exc)
+    if isinstance(exc, SessionUnavailableError):
+        return jsonify({"error": "Dieses Interview kann nicht fortgesetzt werden, weil die Einwilligung "
+                                 "widerrufen oder die Daten gelöscht wurden."}), 409
+    return jsonify({"error": "Ihre letzte Antwort konnte wegen eines technischen Problems nicht gespeichert werden. "
+                             "Bitte senden Sie sie noch einmal.", "retry": True}), 503
+
+
+def _is_stale_session(session_id) -> bool:
+    """This server runs one interview at a time. An answer from an older browser
+    window must never be stored under the participant who started later."""
+    return bool(recorder.session_id) and session_id != recorder.session_id
+
+
+def _one_at_a_time(endpoint):
+    """Finish one answer or session start before the next request touches the interview."""
+    @functools.wraps(endpoint)
+    def locked(*args_, **kwargs):
+        with _interview_lock:
+            return endpoint(*args_, **kwargs)
+    return locked
+
+
+@app.route("/api/interview/end", methods=["POST"])
+@_one_at_a_time
+def end_interview_endpoint():
+    """
+    The participant used "Interview vorzeitig beenden" (MAGI-38). Stored answers stay, as the
+    page says; deletion is a separate request. A second call adds the reason and the choice.
+    Expects JSON: {"session_id": "...", "reason": "..." (optional), "leave_study": bool (optional)}.
+    """
+    data = request.get_json(silent=True) or {}
+    if not recorder.session_id or _is_stale_session(data.get("session_id")):
+        return jsonify({"error": STALE_SESSION_MESSAGE}), 409
+    before = interview.snapshot(), recorder.snapshot()
+    try:
+        # The browser repeats the call when a reply gets lost, so each entry is written once.
+        known = {event["kind"] for event in recorder.system_events}
+        reason = str(data.get("reason") or "").strip()
+        if reason and "end_reason" not in known:
+            recorder.log_system_event(None, "end_reason", reason)
+        if data.get("leave_study") is True and "left_study" not in known:
+            recorder.log_system_event(None, "left_study", "The participant chose to end the whole study.")
+        end_interview_early(interview, recorder)
+    except Exception as exc:
+        interview.restore(before[0])
+        recorder.restore(before[1])
+        return _failed_reply(exc)
+    return jsonify({"status": session_status(interview)})
+
+
 @app.route("/api/chat", methods=["POST"])
+@_one_at_a_time
 def chat_endpoint():
     """
     Text-condition endpoint: the participant typed an answer in the browser.
@@ -477,8 +574,13 @@ def chat_endpoint():
 
     if interview.safety_pause_message and recorder.database_enabled and not recorder.session_id:
         return jsonify({"error": "Bitte starten Sie zuerst das Interview."}), 409
+    if _is_stale_session(data.get("session_id")):
+        return jsonify({"error": STALE_SESSION_MESSAGE}), 409
 
-    pieces = process_answer(answer_text, safety_flag=safety_flag)
+    try:
+        pieces = process_answer(answer_text, safety_flag=safety_flag)
+    except Exception as exc:
+        return _failed_reply(exc)
     response = " ".join(p["text"] for p in pieces).strip()
     print(f"[interview] final response sent to browser: {response!r}")
     return jsonify({
@@ -487,10 +589,13 @@ def chat_endpoint():
         "finished": interview.is_finished(),
         "safety_flag": safety_flag or interview.safety_paused,
         "paused": interview.safety_paused,
+        # Not final: the same answer can be sent again once the problem is solved.
+        "technical_pause": interview.paused and not interview.safety_paused,
     })
 
 
 @app.route("/api/chat/audio", methods=["POST"])
+@_one_at_a_time
 def chat_audio_endpoint():
     """
     Voice-condition endpoint: the participant spoke into the browser's microphone.
@@ -524,6 +629,11 @@ def chat_audio_endpoint():
 
     if interview.safety_pause_message and recorder.database_enabled and not recorder.session_id:
         return jsonify({"error": "Bitte starten Sie zuerst das Interview."}), 409
+    if _is_stale_session(request.form.get("session_id")):
+        return jsonify({"error": STALE_SESSION_MESSAGE}), 409
+    # V17: check the consent before any audio is decoded or transcribed.
+    if recorder.session_id and not recorder.audio_allowed():
+        return jsonify({"error": "Für Sprachaufnahmen liegt keine Einwilligung vor."}), 403
 
     audio_file = request.files.get("audio")
     if not audio_file:
@@ -548,9 +658,13 @@ def chat_audio_endpoint():
     if safety_flag:
         print("[safety] Stichwort in der Antwort der teilnehmenden Person erkannt — Hinweis wird eingeblendet.")
 
-    pieces = process_answer(transcript, safety_flag=safety_flag)
+    try:
+        pieces = process_answer(transcript, safety_flag=safety_flag)
+    except Exception as exc:
+        return _failed_reply(exc)
     finished = interview.is_finished()
     paused = interview.safety_paused
+    technical_pause = interview.paused and not paused
     print(f"[interview] final response sent to browser: {' '.join(p['text'] for p in pieces)!r}")
 
     def generate():
@@ -562,7 +676,7 @@ def chat_audio_endpoint():
         print(f"[stream] transcript sent at +{elapsed()}")
         yield json.dumps({
             "type": "transcript", "transcript": transcript,
-            "safety_flag": safety_flag or paused, "paused": paused,
+            "safety_flag": safety_flag or paused, "paused": paused, "technical_pause": technical_pause,
         }) + "\n"
 
         # Short pause appended after every sentence except the last, so

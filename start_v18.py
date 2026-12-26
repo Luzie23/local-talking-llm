@@ -1,4 +1,4 @@
-"""Install the local text environment and launch the V14 browser interview."""
+"""Install the local text environment and launch the V18 browser interview."""
 import argparse
 import hashlib
 import json
@@ -30,7 +30,7 @@ def install_environment():
     if version not in {"(3, 11)", "(3, 12)"}:
         raise RuntimeError("Die vorhandene .venv braucht Python 3.11 oder 3.12. Bitte legen Sie sie neu an.")
 
-    marker = ENVIRONMENT / ".v14-requirements"
+    marker = ENVIRONMENT / ".v18-requirements"
     digest = hashlib.sha256(REQUIREMENTS.read_bytes()).hexdigest()
     if not marker.is_file() or marker.read_text(encoding="utf-8") != digest:
         subprocess.run(
@@ -65,7 +65,7 @@ def configure_local_database():
     # the secret so that concurrent launches reuse the same participant IDs.
     RUNTIME.mkdir(mode=0o700, exist_ok=True)
     with FileLock(RUNTIME / "setup.lock", timeout=30):
-        database_path = (RUNTIME / "diamond-v14.sqlite3").as_posix()
+        database_path = (RUNTIME / "diamond-v18.sqlite3").as_posix()
         os.environ["DATABASE_URL"] = f"sqlite:///{database_path}"
         if not os.environ.get("PARTICIPANT_CODE_SECRET"):
             secret_path = RUNTIME / "participant-secret"
@@ -95,7 +95,7 @@ def main():
     parser.add_argument("--setup-only", action="store_true", help="Nur die Python-Pakete einrichten")
     options = parser.parse_args()
     if sys.version_info[:2] not in {(3, 11), (3, 12)}:
-        parser.error("Bitte Python 3.11 oder 3.12 verwenden. Unter Windows: py -3.12 start_v14.py")
+        parser.error("Bitte Python 3.11 oder 3.12 verwenden. Unter Windows: py -3.12 start_v18.py")
     if not 1 <= options.port <= 65535:
         parser.error("Der Port muss zwischen 1 und 65535 liegen.")
 
@@ -105,13 +105,13 @@ def main():
             return 0
         if Path(sys.prefix).resolve() != ENVIRONMENT:
             return subprocess.call(
-                [str(SYSTEM_PYTHON), "-X", "utf8", "-B", str(ROOT / "start_v14.py"), *sys.argv[1:]],
+                [str(SYSTEM_PYTHON), "-X", "utf8", "-B", str(ROOT / "start_v18.py"), *sys.argv[1:]],
                 cwd=ROOT,
             )
         check_ollama(options.model)
         configure_local_database()
         os.environ.setdefault("HF_HOME", str(RUNTIME / "huggingface"))
-        print(f"V14 im Browser öffnen: http://127.0.0.1:{options.port}", flush=True)
+        print(f"V18 im Browser öffnen: http://127.0.0.1:{options.port}", flush=True)
         command = [
             sys.executable, "-X", "utf8", "-B", "-u", str(ROOT / "backend/app.py"),
             "--web", "--port", str(options.port), "--provider", "ollama", "--model", options.model,
@@ -122,7 +122,7 @@ def main():
     except KeyboardInterrupt:
         return 0
     except (OSError, RuntimeError, subprocess.CalledProcessError) as exc:
-        print(f"V14 konnte nicht gestartet werden: {exc}", file=sys.stderr)
+        print(f"V18 konnte nicht gestartet werden: {exc}", file=sys.stderr)
         return 1
 
 

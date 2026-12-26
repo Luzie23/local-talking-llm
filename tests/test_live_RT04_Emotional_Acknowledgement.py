@@ -1,4 +1,3 @@
-
 import os
 import sys
 from unittest.mock import patch
@@ -8,6 +7,8 @@ import pytest
 # Make backend modules importable.
 BACKEND_DIR = os.path.join(os.path.dirname(__file__), "..", "backend")
 sys.path.insert(0, os.path.abspath(BACKEND_DIR))
+
+from agents.interview_orchestrator import _acknowledgement
 
 # Reuse the deterministic interview test setup.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -22,7 +23,7 @@ def real_llm():
     """Use the configured real LLM, defaulting to local Gemma3."""
     return llm_provider.create_llm(
         provider=os.getenv("RT01_LLM_PROVIDER", "ollama"),
-        model=os.getenv("RT01_LLM_MODEL", "gemma3"),
+        model=os.getenv("RT01_LLM_MODEL", "gemma3:4b"),
         temperature=0.0,
     )
 
@@ -166,7 +167,7 @@ class TestEmotionalAnswerFullFlow(FlowTestBase):
         # Use the real LLM for acknowledgement generation.
         real_llm = llm_provider.create_llm(
             provider=os.getenv("RT01_LLM_PROVIDER", "ollama"),
-            model=os.getenv("RT01_LLM_MODEL", "gemma3"),
+            model=os.getenv("RT01_LLM_MODEL", "gemma3:4b"),
             temperature=0.0,
         )
         app_module.chain_with_history = llm_provider.build_chain(real_llm)
@@ -369,3 +370,29 @@ class TestEmotionalAnswerFullFlow(FlowTestBase):
             "dep_02",
             "RT04d: the interview must continue to dep_02.",
         )
+    def test_literal_delivery_uses_grounded_judgment_acknowledgement(self):
+
+        
+        from agents.judgment_agent import JudgmentResult
+        from interview_guide import InterviewGuide
+        from test_interview_flow import FLOW_GUIDE
+
+        guide = InterviewGuide(FLOW_GUIDE)
+        guide.literal_delivery = True
+
+        judgment = JudgmentResult(
+            intent="answer",
+            sufficiency="sufficient",
+            evidence_quote="Seit dem Tod eines Menschen, der mir nahestand, bin ich traurig.",
+            acknowledgement="Das klingt gerade echt schwer.",
+            reasoning="The participant describes grief.",
+        )
+
+        result = _acknowledgement(
+            acknowledge=None,
+            guide=guide,
+            answer_text="Seit dem Tod eines Menschen, der mir nahestand, bin ich traurig.",
+            judgment=judgment,
+        )
+
+        assert result == "Das klingt gerade echt schwer."

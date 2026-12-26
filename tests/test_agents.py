@@ -158,6 +158,39 @@ class TestJudgmentRules(unittest.TestCase):
 
         self.assertEqual(result.evidence_quote, "")
         self.assertIsNone(result.provisional_rating)
+        
+    def test_judgment_prompt_marks_latest_answer_for_evidence(self):
+        calls = []
+
+        def fake(prompt):
+            rendered = prompt.to_string()
+            calls.append(rendered)
+            return json.dumps({
+                "intent": "answer",
+                "sufficiency": "sufficient",
+                "evidence_quote": "Nee, letzte Woche war ich nicht gereizt.",
+                "screen_answer": "nein",
+                "reasoning": "The latest answer denies irritability last week.",
+            })
+
+        turns = [
+            {"prompt": "Hatten Sie dieses Gefühl im letzten Monat?", "answer": "Ja, letzte Woche war ich gut drauf."},
+            {"prompt": "Gab es eine Phase mit gereizter Stimmung?", "answer": "Nee, letzte Woche war ich nicht gereizt."},
+        ]
+        item = {
+            **ITEM,
+            "id": "M_IRRITABLE",
+            "text": "Gab es eine Phase mit gereizter Stimmung?",
+            "binary_screen": True,
+            "evidence_screen": True,
+        }
+
+        result = judge_answer(RunnableLambda(fake), item, turns)
+
+        self.assertIn("THIS IS THE LATEST ANSWER", calls[0])
+        self.assertIn("Nee, letzte Woche war ich nicht gereizt.", calls[0])
+        self.assertEqual(result.evidence_quote, "Nee, letzte Woche war ich nicht gereizt.")
+        self.assertEqual(result.screen_answer, "nein")
 
     # EMSAG: 03.11.2026
     # Ensure historical evidence is retained separately and validated against earlier turns.

@@ -92,12 +92,20 @@ Return exactly one JSON object with these fields:
 - "screen_answer": "ja", "nein", or null. ALWAYS include this field (see CURRENT ITEM).
 - "probe_index": the number of one relevant listed probe, or null.
 - "acknowledgement": one brief, respectful sentence in the participant's
-  language when the reply gives relevant information. Acknowledge how the reply
-  helps clarify the episode, or explicitly expressed difficulty. Use formal Sie
-  in German. Do not paraphrase symptoms, repeat sensitive details, state new
-  factual claims, give advice or a diagnosis, or ask a question.
-  Leave it empty when there is no suitable acknowledgement. Never insert names,
-  forms of address with names, or template placeholders.
+  language when the reply gives relevant information. Match its tone to what
+  the participant actually said:
+  - If they explicitly describe grief, sadness, distress, or difficulty, respond
+    with brief, restrained empathy (for example, "Das klingt gerade echt schwer.").
+  - For a purely factual re ply, a simple yes/no or unclear emotional content,
+    return "" for acknowledgement. The guide provides neutral feedback.
+    Never infer a calm period, normal mood or well-being from a denial.
+  - If the reply also explicitly describes distress or loss, acknowledge
+    that briefly, even if the answer starts with "Nein".
+  Use formal Sie in German. Do not claim to know exactly how the participant
+  feels, repeat sensitive details, state new factual claims, give advice or a
+  diagnosis, or ask a question. Leave it empty when there is no suitable
+  acknowledgement. Never insert names, forms of address with names, or
+  template placeholders.
 - "missing_information": list of the specific details still needed (empty if sufficient)
 - "provisional_rating": null
 - "evidence_quote": a short VERBATIM quote from the LATEST participant message
@@ -157,7 +165,33 @@ RULES
     only if it occurred. A clear denial of all symptoms in a compound item is
     sufficient. Example: denying both worthlessness and guilt answers that
     item; the participant cannot give a reason for guilt they did not feel.
-
+15. Distinguish carefully between a clarification request and a partial answer.
+    A participant who provides relevant information but omits a required detail
+    is still giving an ANSWER. Use intent="answer" and express the missing detail
+    through sufficiency and missing_information. Never use
+    clarification_request merely because the answer is incomplete.
+16. Use clarification_request ONLY when the participant explicitly indicates
+    that they do not understand the question, its wording, or what is being
+    asked. A request for more information about the question is also a
+    clarification_request. Do not infer misunderstanding from a short,
+    incomplete, hesitant, or unexpected answer.
+17. For a relevant but incomplete answer:
+    - intent = "answer"
+    - sufficiency = "ambiguous" or "insufficient", depending on the information
+      provided and the active item's requirements
+    - evidence_quote = a verbatim excerpt from the latest participant message
+    - missing_information = specific details still needed
+    Ask only for information that the active item actually requires.
+    Do not repeat information the participant has already provided.
+18. An unrelated everyday statement is off_topic, even if it expresses a
+    positive emotion. For example, being happy about buying a new laptop does
+    not establish an episode of elevated mood. Do not classify it as
+    clarification_request unless the participant actually indicates that they
+    do not understand the question.
+19. For a relevant answer, preserve every distinct piece of information
+    provided by the participant. Do not discard duration, mood, sleep,
+    activities, consequences, or observations by other people when these are
+    present in the latest message. Do not invent details that were not stated.
 
 """
 
@@ -173,10 +207,12 @@ This gives meaning to references such as "damals" or "genauso". Assess the
 latest reply to the current item. Do not copy earlier-item evidence into the
 current answer, infer a screening answer from context alone, or switch episodes.
 
-CONVERSATION ABOUT THIS ITEM (participant text between <<< >>>)
+CONVERSATION ABOUT THIS ITEM
 {transcript}
 
-Classify the LATEST participant message (the last one above).
+The participant answer marked "THIS IS THE LATEST ANSWER" is the only answer
+you may use for evidence_quote. Earlier answers may inform context, but must
+never be copied into evidence_quote. Classify that marked latest answer.
 """
 
 
@@ -193,6 +229,64 @@ def _parse_json_response(raw_result: str) -> dict:
     return parsed
 
 
+_DENIAL_WORD = re.compile(r"\b(?:nein|nee|nö|nicht|nichts|nix|nie|niemals|kein\w*|weder|kaum|not?|never)\b", re.IGNORECASE)
+
+
+# Forms that deny the experience itself. "Ich komme nicht aus dem Bett" is none of them.
+_EXPERIENCE = r"(?:das|dies|es|sowas|so was|so etwas|so eine?|solche\w*|derartig\w*|davon)"
+_MOOD = (r"(?:traurig|niedergeschlagen|deprimiert|bedrückt|gereizt|reizbar|euphorisch|aufgedreht|überdreht|"
+         r"überschwänglich|hochgestimmt|der fall|so)")
+_DENIES_EXPERIENCE = re.compile(
+    r"^\s*(?:(?:also|naja|na ja|ach|ähm|hm|eigentlich|zum glück)\s+)?(?:nein|nee|nö|nie|niemals|keineswegs|keinesfalls|"
+    r"(?:gar|überhaupt|eigentlich) nicht|nicht (?:wirklich|im letzten monat|in letzter zeit))\b"
+    rf"|\b{_EXPERIENCE}\b.*\b(?:kenne|kannte|hatte|habe|hab|gab|war|ist|passiert\w*|vorgekommen|erlebt|trifft|traf|stimmt|kam|kommt)\b"
+    r".*\b(?:nicht|nichts|nie|niemals|kein\w*)\b"
+    rf"|\b(?:kenne|kannte|hatte|habe|hab|gab|war|ist|trifft|traf|stimmt|kam|kommt)\b.*\b{_EXPERIENCE}\b.*\b(?:nicht|nie|niemals)\b"
+    rf"|\bich (?:war|bin|fühlte mich|habe mich|hab mich)\b.*\b(?:nicht|nie|niemals) (?:\w+ ){{0,2}}{_MOOD}\b"
+    rf"|\b(?:{_MOOD}|so (?!was\b|etwas\b)\w+) (?:\w+ )?(?:war|bin|fühlte|habe) ich (?:mich )?(?:\w+ ){{0,3}}(?:nicht|nie|niemals)\b"
+    r"|\bkein\w* (?:(?:solche|einzige|derartige)\w*|phasen?|zeitspannen?|einziges mal)\b|\bnoch kein einziges mal\b"
+    r"|\b(?:interesse|freude|spaß)\b.*\b(?:nicht|nie) (?:verloren|nachgelassen|verschwunden|weg)\b"
+    r"|\b(?:fremd|erspart geblieben|im gegenteil)\b",
+    re.IGNORECASE,
+)
+# "So tief unten war ich noch nie" and "das halte ich nicht aus" describe the problem.
+_STILL_A_PROBLEM = re.compile(
+    r"\bso (?!etwas\b|was\b|eine?\b)\w+.*\bnoch nie\b|\bnoch nie so\b|\bnicht (?:mehr|vorbei|besser|weg|auszuhalten|überstanden)\b|"
+    r"\b(?:halte|hielt|ertrage|ertrug)\b", re.IGNORECASE,
+)
+# "Jetzt nicht mehr" says nothing about the last month, "seit Jahren nicht mehr" does.
+_NOT_LAST_MONTH = re.compile(
+    r"\b(?:im letzten|letzten|im vergangenen|diesen) monat (?:war das |ist das |hatte ich das )?(?:gar |überhaupt )?nicht(?: mehr)?(?: so| der fall)?\s*$"
+    r"|\bseit (?:vielen |einigen |mehreren |\w+ )?(?:monaten|jahren|ewigkeiten|langem)\b.*\b(?:nicht mehr|vorbei)\b"
+    r"|\b(?:schon |längst |bereits )?lange vorbei\b|\blängst vorbei\b|(?<!nicht )\b(?:jahre|monate|ewig|lange) her\b", re.IGNORECASE,
+)
+_RECENT = re.compile(
+    r"\b(?:gestern|vorgestern|letzte[rn]? woche|diese[rn]? woche|vor kurzem|neulich|kürzlich|bis vor|noch|wieder|"
+    r"vor (?:wenigen|einigen|ein paar|\w+) (?:tagen|wochen)|vor einer woche|anfang des monats|anfangs)\b", re.IGNORECASE,
+)
+# Duration words describe an ongoing problem, so such a reply needs its own "nein".
+_LASTING_PROBLEM = re.compile(
+    r"\b(?:seit|wochenlang|monatelang|jahrelang|jeden tag|täglich|ständig|dauernd|durchgehend|immer noch)\b", re.IGNORECASE,
+)
+_STARTS_WITH_NO = re.compile(r"^\W*(?:(?:also|naja|na ja|ach|ähm|hm)\W+)?(?:nein|nee|nö|nie|niemals)\b", re.IGNORECASE)
+
+
+def denies_screening(text: str, current: bool = False) -> bool:
+    """
+    True if a part of the reply denies the experience itself in a recognised form.
+
+    A wrong "nein" to a screening question skips a whole block. Anything that is
+    not clearly a denial therefore keeps the question open and it comes again.
+    """
+    text = re.sub(r"\bnicht,? dass ich wüsste\b", "nein", text, flags=re.IGNORECASE)
+    clauses = re.split(r"[,.;:!?]+|\b(?:und|aber|weil|sodass|dass)\b", text, flags=re.IGNORECASE)
+    if current and any(_NOT_LAST_MONTH.search(clause) for clause in clauses):
+        return not _RECENT.search(re.sub(r"\bnoch nie\b", "", text, flags=re.IGNORECASE))
+    if _LASTING_PROBLEM.search(text) and not _STARTS_WITH_NO.search(text):
+        return False
+    return any(_DENIES_EXPERIENCE.search(clause) and not _STILL_A_PROBLEM.search(clause) for clause in clauses)
+
+
 def _normalise(text: str) -> str:
     """Lower-case and collapse whitespace/quotes for the evidence substring check."""
     text = text.lower().replace("„", '"').replace("“", '"').replace("”", '"')
@@ -206,7 +300,9 @@ def enforce_rules(
     participant_texts: list[str],
     *,
     binary_screen: bool = False,
+    closed_question: bool = False,
     probe_count: int = 0,
+    current_timeframe: bool = False,
 ) -> JudgmentResult:
     """
     Apply deterministic consistency and evidence-provenance rules.
@@ -228,14 +324,39 @@ def enforce_rules(
     historical_texts = participant_texts[:-1] if len(participant_texts) > 1 else []
 
     if r.evidence_quote:
+        # Only unwrap a verbatim copy of the entire latest answer.
+        if latest_text and r.evidence_quote.strip() in (
+            f'"{latest_text}"",',
+            f"<<<{latest_text}>>>",
+        ):
+            r.evidence_quote = latest_text
+
         normalized_quote = _normalise(r.evidence_quote)
         if not normalized_quote or normalized_quote not in _normalise(latest_text):
             notes.append(
-                "evidence_quote is not present in the latest participant message; dropped"
+                "evidence_quote is not present in the latest participant message; "
+                "discarded"
             )
             r.evidence_quote = ""
 
-    if not (binary_screen and r.intent == "answer" and r.sufficiency == "sufficient" and r.evidence_quote):
+    # Do not replace an invalid or missing quote with unrelated participant text.
+    # Without a valid quote, downstream screening rules must not treat the
+    # classification as supported by evidence.
+
+    if (binary_screen and r.intent == "answer" and r.screen_answer == "nein"
+            and not denies_screening(latest_text, current_timeframe)):
+        r.sufficiency, r.screen_answer = "ambiguous", None
+        notes.append("Screening no without a denial in the reply: the question stays open.")
+
+    if closed_question and not binary_screen:
+        # The yes/no reading of a symptom question never changes sufficiency.
+        # A "nein" may shorten the interview, so the words must contain a denial.
+        unsupported_no = r.screen_answer == "nein" and not _DENIAL_WORD.search(latest_text)
+        if r.intent != "answer" or not r.evidence_quote or unsupported_no:
+            if r.screen_answer is not None:
+                notes.append("Dropped yes/no reading without matching words in the answer.")
+            r.screen_answer = None
+    elif not (binary_screen and r.intent == "answer" and r.sufficiency == "sufficient" and r.evidence_quote):
         if r.screen_answer is not None:
             notes.append("Dropped screen answer without matching turn evidence.")
         r.screen_answer = None
@@ -298,17 +419,104 @@ def judge_answer(
         JudgmentError: if no attempt produced valid output. The caller must
             not advance or record a clinical result in that case.
     """
-    transcript = "\n".join(
-        f"Interviewer: {t['prompt']}\nParticipant: <<<{t['answer']}>>>" for t in item_turns
-    )
+    transcript_parts = []
+    for index, turn in enumerate(item_turns):
+        is_latest = index == len(item_turns) - 1
+        marker = (
+            "[LATEST ANSWER — evidence_quote MUST be copied only from this answer]\n"
+            if is_latest
+            else ""
+        )
+        transcript_parts.append(
+            f"{marker}Interviewer: {turn['prompt']}\n"
+            f"Participant: <<<{turn['answer']}>>>"
+        )
+    transcript = "\n".join(transcript_parts)
     binary_screen = bool(item.get("evidence_screen") and item.get("binary_screen"))
+    closed_question = bool(item.get("evidence_screen") and item.get("closed_question") and not binary_screen)
     probes = item.get("probes", []) if item.get("evidence_screen") else []
     routing_context = []
+    
+    if item.get("id") == "M_ELEVATED":
+        routing_context.append(
+            """
+            ITEM-SPECIFIC CLASSIFICATION EXAMPLES FOR M_ELEVATED
+
+            The active question asks whether the participant ever had a period of at
+            least four days of unusually elevated mood that caused problems OR made
+            other people think they were not themselves.
+
+            Classify these examples carefully:
+
+            1. Participant:
+            "Ich verstehe nicht, was Sie mit im siebten Himmel meinen."
+            -> intent="clarification_request"
+            -> sufficiency="insufficient"
+            They explicitly do not understand the wording.
+
+            2. Participant:
+            "Ich war manchmal ungewöhnlich energiegeladen und brauchte weniger Schlaf."
+            -> intent="answer"
+            -> sufficiency="ambiguous"
+            Relevant information is provided, but the required duration and
+            consequences or observations are not yet established.
+
+            3. Participant:
+            "Ich hatte fünf Tage lang ungewöhnlich viel Energie, schlief kaum
+            und begann viele Projekte gleichzeitig."
+            -> intent="answer"
+            -> sufficiency="ambiguous"
+            The participant has provided relevant information and duration.
+            Do not classify this as a clarification request. Determine whether
+            the required impact or other people's observations are established.
+
+            4. Participant:
+            "Ich hatte fünf Tage lang eine ungewöhnlich gehobene Stimmung.
+            Meine Freunde sagten, ich sei nicht mehr ich selbst gewesen."
+            -> intent="answer"
+            -> sufficiency="sufficient"
+            -> screen_answer="ja"
+            The participant explicitly reports elevated mood lasting at least
+            four days and that other people thought they were not themselves.
+            The duration and the observation criterion are provided.
+            Do not ask again whether such a period existed. Ask only about
+            a genuinely missing criterion, if any.
+
+            5. Participant:
+            "Ich habe gestern einen neuen Laptop gekauft und freue mich sehr."
+            -> intent="off_topic"
+            -> sufficiency="insufficient"
+            Ordinary happiness about an unrelated event is not evidence
+            of an elevated mood episode.
+
+            6. Participant:
+            "Nein, so eine Zeit kenne ich nicht."
+            -> intent="answer"
+            -> sufficiency="sufficient"
+            -> screen_answer="nein"
+            A clear denial of such a period fully answers the question.
+
+            IMPORTANT:
+            A relevant but incomplete clinical answer is still an answer.
+            Do not confuse missing clinical details with misunderstanding.
+            Do not infer a clinical episode or a positive screening result
+            unless the active item's criteria are supported by the evidence.
+            """
+        )
+
     if binary_screen:
         routing_context.append(
             'This is a screening item. For a clear answer, set intent to "answer", sufficiency '
             'to "sufficient", and screen_answer to "ja" or "nein". Copy the exact decisive '
-            'words into evidence_quote. A clear absence is sufficient. Examples when the reply '
+            'words into evidence_quote. '
+            '"ja" means the participant had the experience asked about. They often describe it in '
+            'their own words, without saying "ja". Such a description is "ja", never "nein": '
+            '"Letztes Jahr ging mir das wochenlang so, ich kam kaum noch hoch." => "ja"; '
+            '"Einmal war ich zehn Tage so, meine Kollegen haben sich gewundert." => "ja"; '
+            '"Das ist gerade wieder so." => "ja" for last month. Words such as "nicht" or "kein" '
+            'inside a description of the problem are not a denial: "Ich konnte wochenlang nicht '
+            'mehr lachen." => "ja" for low mood. '
+            '"nein" means they say they did not have it. A clear absence is sufficient. Examples when the reply '
             'addresses the active question: "Überhaupt nicht. So eine Phase hatte ich noch nie." '
             '=> "nein"; "Nein, so eine Phase hatte ich bisher noch nie." => "nein". If the '
             'question is about last month, "Nein, im letzten Monat gar nicht. Früher schon." '
@@ -317,6 +525,21 @@ def judge_answer(
             'refusals, contradictions, or a reply about a different timeframe. Interpret short '
             'replies after clarification using the preceding interviewer prompt.'
         )
+    elif closed_question:
+        routing_context.append(
+            'Set screen_answer to "ja" if the participant reports at least one of the experiences '
+            'asked about, "nein" only if they clearly deny all of them, otherwise null. This field '
+            'does not change sufficiency. For intent="answer", copy a short, exact excerpt from the '
+            'latest participant reply into evidence_quote.'
+        )
+    elif item.get("evidence_screen"):
+        routing_context.append(
+            'This item is not a yes/no screening item. Set screen_answer to null. '
+            'For intent="answer", copy a short, exact excerpt from the latest '
+            'participant reply into evidence_quote, including for descriptive answers. '
+            'Use an empty string if no relevant excerpt exists.'
+        )
+
     if probes:
         numbered_probes = "\n".join(f"{number}. {probe}" for number, probe in enumerate(probes, 1))
         routing_context.append(
@@ -337,14 +560,42 @@ def judge_answer(
         "transcript": transcript,
     }
 
+    # EMSAG: Keep current-period screening focused on the latest answer.
+    if (
+        item_turns and binary_screen
+        and item.get("literal_question")
+        and item.get("explicit_current_timeframe")
+        and not item.get("safety_relevant")
+    ):
+        latest = item_turns[-1]
+
+        variables["transcript"] = (
+            "\n".join(transcript_parts[:-1])
+            + "\nInterviewer: " + latest["prompt"]
+            + "\nTHIS IS THE LATEST ANSWER. Use only this reply for evidence_quote."
+            + "\nParticipant: <<<" + latest["answer"] + ">>>"
+        )
+
+        variables["routing_context"] += (
+            "\nDecide whether the same experience occurred last month. "
+            "Variation in intensity does not contradict clear confirmation or denial. "
+            "Use null if uncertain. Copy evidence_quote exactly without delimiters."
+        )
+
     last_error = None
     model = llm
     if item.get("evidence_screen") and isinstance(llm, OllamaLLM):
         schema = JudgmentResult.model_json_schema()
         for internal in ("validation_notes", "source_turn_number"):
             del schema["properties"][internal]
-        if binary_screen:
-            schema["required"] += ["screen_answer", "evidence_quote"]
+        # Require feedback and reasoning for open-ended items.
+        if not binary_screen:
+            schema["required"].extend(["acknowledgement", "reasoning"])
+
+        schema["required"].append("evidence_quote")
+
+        if binary_screen or closed_question:
+            schema["required"].append("screen_answer")
         model = llm.model_copy(update={"temperature": 0.1}).bind(format=schema)
     for attempt in range(max_attempts):
         try:
@@ -363,7 +614,9 @@ def judge_answer(
                 parsed,
                 [t["answer"] for t in item_turns],
                 binary_screen=binary_screen,
+                closed_question=closed_question,
                 probe_count=len(probes),
+                current_timeframe=bool(item.get("explicit_current_timeframe")),
             )
         except (ValueError, ValidationError, TypeError) as exc:
             last_error = exc
@@ -371,4 +624,6 @@ def judge_answer(
         except Exception as exc:  # connection errors, timeouts, provider errors
             last_error = exc
             break
-    raise JudgmentError(f"Judgment Agent failed: {last_error!r}")
+    # V17: the text ends up in the research record. Provider messages can quote credentials or
+    # answers, so only the kind of error is named; the full error stays in the exception chain.
+    raise JudgmentError(f"Judgment Agent failed: {type(last_error).__name__}") from last_error

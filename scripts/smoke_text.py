@@ -54,12 +54,12 @@ def get_json(address, path, body=None):
 def wait_for_start(address, process):
     for _ in range(120):
         if process.poll() is not None:
-            raise RuntimeError(f"V14 exited during startup ({process.returncode}).")
+            raise RuntimeError(f"V18 exited during startup ({process.returncode}).")
         try:
             return get_json(address, "/api/interview/start")
         except URLError:
             time.sleep(1)
-    raise RuntimeError("V14 did not start within 120 seconds.")
+    raise RuntimeError("V18 did not start within 120 seconds.")
 
 
 def verify(address, process):
@@ -78,9 +78,9 @@ def verify(address, process):
         "consent_version": "v1",
     })
     assert session["success"] and session["session_id"]
-    reply = get_json(address, "/api/chat", {"text": "Bitte überspringen."})
+    reply = get_json(address, "/api/chat", {"text": "Bitte überspringen.", "session_id": session["session_id"]})
     assert "neue Projekte" in reply["response"] and not reply["finished"]
-    reply = get_json(address, "/api/chat", {"text": "Ja, auf jeden Fall."})
+    reply = get_json(address, "/api/chat", {"text": "Ja, auf jeden Fall.", "session_id": session["session_id"]})
     assert "im letzten Monat" in reply["response"] and not reply["finished"]
     print("Text preview, consent, disabled voice routes, refusal and affirmative routing passed.")
 
@@ -98,19 +98,19 @@ def main():
     parser.add_argument("--port", type=int, default=5059)
     parser.add_argument("--test-ollama", action="store_true", help="Use a local model-list fixture for CI")
     options = parser.parse_args()
-    with tempfile.TemporaryDirectory(prefix="Diamond V14 ") as directory:
-        project = Path(directory) / "V14"
+    with tempfile.TemporaryDirectory(prefix="Diamond V18 ") as directory:
+        project = Path(directory) / "V18"
         project.mkdir()
         for name in ("backend", "frontend", "study_content"):
             shutil.copytree(ROOT / name, project / name, ignore=shutil.ignore_patterns("__pycache__"))
-        for name in ("requirements.txt", "start_v14.py"):
+        for name in ("requirements.txt", "start_v18.py"):
             shutil.copy2(ROOT / name, project / name)
         environment = os.environ.copy()
         for name in ("DATABASE_URL", "PARTICIPANT_CODE_SECRET", "PYTHONPATH", "DIAMOND_REVIEW_CONSOLE"):
             environment.pop(name, None)
         with test_ollama() if options.test_ollama else nullcontext():
             process = subprocess.Popen(
-                [sys.executable, "-X", "utf8", "start_v14.py", "--port", str(options.port)],
+                [sys.executable, "-X", "utf8", "start_v18.py", "--port", str(options.port)],
                 cwd=project, env=environment, start_new_session=os.name != "nt",
             )
             try:

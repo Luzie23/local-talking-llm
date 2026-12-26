@@ -88,7 +88,7 @@ class TestDiamondMood(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.get_json())
 
     def answer(self, message):
-        response = self.client.post("/api/chat", json={"text": message})
+        response = self.client.post("/api/chat", json={"text": message, "session_id": app.recorder.session_id})
         self.assertEqual(response.status_code, 200, response.get_json())
         return response.get_json()
 
@@ -206,8 +206,10 @@ class TestDiamondMood(unittest.TestCase):
               patch.object(app, "get_stt") as stt, patch.object(app, "get_tts") as tts):
             stt.return_value.transcribe.return_value = "Ich denke an Suizid."
             tts.return_value.synthesize.return_value = (22050, np.zeros(300, dtype=np.float32))
+            app.recorder.audio_allowed = lambda: True; self.addCleanup(app.recorder.__dict__.pop, "audio_allowed", None)
             result = self.client.post("/api/chat/audio", data={
                 "audio": (io.BytesIO(base64.b64decode(wav)), "audio.wav"),
+                "session_id": app.recorder.session_id,
             })
             self.assertEqual(result.status_code, 200)
             events = [json.loads(line) for line in result.get_data(as_text=True).splitlines()]
@@ -513,7 +515,12 @@ class TestDiamondMood(unittest.TestCase):
     def test_same_episode_keeps_explicit_dates_and_separates_previous_episode(self):
         self.start()
         self.answer_until("M_RECENT_DESCRIBE")
-        current = "Ich war ungewöhnlich aktiv. Die Phase dauerte vom 3. November bis zum 18. November."
+        # Relative dates: the question is about the last month, so fixed ones would grow old.
+        from datetime import date, timedelta
+        from agents.printed_routes import _MONTHS
+        first, last = (f"{day.day}. {_MONTHS[day.month - 1].capitalize()}"
+                       for day in (date.today() - timedelta(days=17), date.today() - timedelta(days=2)))
+        current = f"Ich war ungewöhnlich aktiv. Die Phase dauerte vom {first} bis zum {last}."
         model = RunnableLambda(lambda _: json.dumps({
             "intent": "answer", "sufficiency": "sufficient", "evidence_quote": current,
             "acknowledgement": "Das hilft, diese Phase zeitlich einzuordnen.",
@@ -528,10 +535,10 @@ class TestDiamondMood(unittest.TestCase):
         self.assertEqual(reused["item_id"], "M_RECENT_DATES")
         self.assertEqual(reused["not_asked_reason"], "date_range_already_answered")
         self.assertEqual(reused["reused_evidence"]["item_id"], "M_RECENT_DESCRIBE")
-        self.assertIn("3. November", self.guide.episode_context(self.guide.current_question()))
+        self.assertIn(first, self.guide.episode_context(self.guide.current_question()))
         self.answer_until("M_PREVIOUS_DESCRIBE")
         previous = self.guide.episode_context(self.guide.current_question())
-        self.assertNotIn("3. November", previous)
+        self.assertNotIn(first, previous)
         reply = self.answer("Ich war aufgedreht und begann viele Projekte.")["response"]
         self.assertEqual(self.current(), "M_PREVIOUS_DATES")
         self.assertIn("Zur stärksten früheren Phase", reply)
@@ -601,7 +608,6 @@ class TestDiamondMood(unittest.TestCase):
         self.start()
         self.assertNotEqual(self.recorder.session_id, session_id)
         self.assertEqual(self.current(), "M_ELEVATED")
-
 
 if __name__ == "__main__":
     unittest.main()

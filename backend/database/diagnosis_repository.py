@@ -44,6 +44,8 @@ class DiagnosisEvidenceRepository:
                     == current_session.guide_version,
                     InterviewSession.id != current_session_id,
                     InterviewSession.status == "completed",
+                    # V17 (MAGI-37): withdrawn sessions are never used again.
+                    InterviewSession.research_consent.is_(True),
                 )
                 .order_by(InterviewSession.started_at.desc())
                 .all()
@@ -71,6 +73,13 @@ class DiagnosisEvidenceRepository:
             if current_session is None:
                 raise ValueError("Current interview session not found.")
 
+            # V17 (MAGI-37): consent is checked again here, because it can be withdrawn
+            # after the list of authorized sessions was created.
+            if current_session.research_consent is not True:
+                raise ValueError("Research consent was withdrawn for the current session.")
+            if authorized_historical_session_ids and current_session.historical_retrieval_consent is not True:
+                raise ValueError("Historical sessions are not authorized by the participant.")
+
             allowed_sessions = [
                 current_session_id,
                 *authorized_historical_session_ids,
@@ -87,11 +96,16 @@ class DiagnosisEvidenceRepository:
                     # EMSAG: 03.11.2026
                     # Prevent evidence from different guide versions from being mixed.
                     InterviewSession.guide_version == current_session.guide_version,
+                    InterviewSession.research_consent.is_(True),
                 )
                 .all()
             )
 
             found_ids = {session.id for session in sessions}
+
+            # Only finished earlier sessions may be used, as in the authorization list above.
+            found_ids -= {session.id for session in sessions
+                          if session.id != current_session_id and session.status != "completed"}
 
             missing_ids = (
                 set(authorized_historical_session_ids) - found_ids

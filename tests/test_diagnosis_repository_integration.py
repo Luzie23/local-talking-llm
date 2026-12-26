@@ -107,6 +107,7 @@ def seed_session(
             guide_version=guide_version,
             status=status,
             historical_retrieval_consent=historical_retrieval_consent,
+            research_consent=True,
         )
         db.add(interview_session)
         db.commit()
@@ -192,7 +193,7 @@ def test_loads_authorized_historical_session(db_factory):
     current_session_id = str(uuid.uuid4())
     historical_session_id = str(uuid.uuid4())
 
-    seed_session(db_factory, participant_id, current_session_id)
+    seed_session(db_factory, participant_id, current_session_id, historical_retrieval_consent=True)
     seed_session(db_factory, participant_id, historical_session_id)
 
     seed_evidence(db_factory, current_session_id)

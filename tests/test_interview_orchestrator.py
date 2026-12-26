@@ -94,3 +94,36 @@ def test_existing_question_id_cannot_bypass_a_guide_rule(monkeypatch):
     assert guide.current_question()["id"] == "M_ELEVATED"
     recorder.record_navigation.assert_not_called()
     assert "configured interview guide rule" in recorder.log_system_event.call_args.args[-1]
+
+def test_trace_separates_proposed_navigation_from_guide_executed_route(monkeypatch):
+    guide = InterviewGuide(
+        str(Path(__file__).parent / "fixtures" / "diamond_v11.yaml")
+    )
+    recorder = MagicMock()
+
+    # Simulate the Navigation Agent proposing a destination that bypasses
+    # the guide's configured item order.
+    monkeypatch.setattr(
+        orchestrator,
+        "decide_next_action",
+        lambda **_: NavigationDecision(
+            action="advance",
+            reason="Simulated incorrect destination.",
+            next_step="D_LOW_MOOD",
+        ),
+    )
+
+    outcome = orchestrator.handle_turn(
+        MagicMock(),
+        guide,
+        recorder,
+        "Ja",
+    )
+
+    assert outcome.trace["proposed"]["next_step"] == "D_LOW_MOOD"
+    assert outcome.trace["executed"]["next_step"] == "M_EXPANSIVE"
+    assert guide.current_question()["id"] == "M_EXPANSIVE"
+    assert (
+        recorder.record_navigation.call_args.kwargs["executed_next_item_id"]
+        == "M_EXPANSIVE"
+    )

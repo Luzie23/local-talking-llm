@@ -29,7 +29,7 @@ The configured connection is:
 | Server | `127.0.0.1` |
 | Port | `5432` |
 | Database | `local_talking_llm` |
-| PostgreSQL user | `illiapalagniuk` |
+| PostgreSQL user | `YOUR_POSTGRES_USER` |
 | Password | Empty; the existing local server currently accepts this connection |
 
 No password or API key is saved in this project connection.

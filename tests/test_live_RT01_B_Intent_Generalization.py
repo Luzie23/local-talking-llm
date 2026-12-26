@@ -44,7 +44,7 @@ def real_llm():
     """Create the project's configured real LLM for intent evaluation."""
     return llm_provider.create_llm(
         provider=os.getenv("RT01_LLM_PROVIDER", "ollama"),
-        model=os.getenv("RT01_LLM_MODEL", "gemma3"),
+        model=os.getenv("RT01_LLM_MODEL", "gemma3:4b"),
         temperature=0.0,
     )
 

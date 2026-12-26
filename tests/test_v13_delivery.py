@@ -14,8 +14,10 @@ GUIDE = ROOT / "study_content/interviews/diamond_mood_de.yaml"
 
 def test_source_wording_and_visible_order():
     guide = InterviewGuide(str(GUIDE))
-    register = json.loads((ROOT / "study_content/diamond_source_register.json").read_text())
-    assert len(register["items"]) == 91
+    register = json.loads(
+        (ROOT / "study_content/diamond_source_register.json").read_text(encoding="utf-8")
+    )
+    assert len(register["items"]) == 93  # 91 plus both severity questions of page 52
     for item in guide.questions:
         if item["id"] in register["items"]:
             row = register["items"][item["id"]]
@@ -64,7 +66,7 @@ def test_depression_upper_bound():
     assert printed_successor(item, records, "D_RECENT_DISTRESS")[1]["outcome"] == "pending_clinical_review"
 
 
-def test_repeated_clarifications_reformulate_and_hold_item():
+def test_repeated_clarifications_use_guide_then_question_agent():
     from unittest.mock import patch
     from langchain_core.runnables import RunnableLambda
     from tests.test_diamond_mood import app
@@ -74,23 +76,45 @@ def test_repeated_clarifications_reformulate_and_hold_item():
     try:
         case.setUp()
         case.start()
-        original = case.guide.current_question()["text"]
-        generated = iter((
-            f"Mit Hochstimmung ist ein ungewöhnlich starkes Hoch gemeint. {original}",
-            "Gemeint ist eine Stimmung, die viel stärker gehoben ist als sonst. "
-            "Haben Sie sich mindestens vier Tage so gefühlt und dadurch Probleme bekommen oder wirkten auf andere ungewohnt?",
-            "Entscheidend ist eine auffällig gute Stimmung über mehrere Tage. "
-            "Gab es mindestens vier Tage mit solchen Schwierigkeiten oder wirkte Ihr Verhalten dadurch auf andere fremd?",
-        ))
-        with patch.object(app, "llm", RunnableLambda(lambda _: next(generated))):
+
+        item = case.guide.current_question()
+        original = item["text"]
+        guide_explanation = item["clarification_text"]
+        guide_alternative = item["clarification_alternatives"][0]
+        agent_rephrase = (
+            "Gemeint ist eine ungewöhnlich stark gehobene Stimmung. "
+            "Gab es mindestens vier Tage, an denen Ihnen diese Stimmung "
+            "Probleme bereitete oder andere Ihr Verhalten ungewöhnlich fanden?"
+        )
+
+        # The guide's stored wordings are used first. Only the next request
+        # should call the Question Agent for a new, validated rephrasing.
+        with patch.object(app, "llm", RunnableLambda(lambda _: agent_rephrase)):
             first = case.answer("ich weiß nicht, was gemeint ist")
             second = case.answer("ich verstehe die frage nich")
+            third = case.answer("ich verstehe die frage immer noch nicht")
+
         assert case.current() == "M_ELEVATED"
         assert not case.guide.records
-        assert original not in first["response"] and original not in second["response"]
-        assert first["response"] != second["response"]
-        assert "stärker gehoben" in first["response"]
-        assert "auffällig gute Stimmung" in second["response"]
+        assert guide_explanation in first["response"]
+        assert guide_alternative in second["response"]
+        assert agent_rephrase in third["response"]
+        assert len({
+            first["response"],
+            second["response"],
+            third["response"],
+        }) == 3
+        assert all(
+            original not in response
+            for response in (
+                first["response"],
+                second["response"],
+                third["response"],
+            )
+        )
+
+        # V17: after a model rephrasing the printed question is asked once more.
+        assert original in case.answer("Nein, überhaupt nicht.")["response"]
         answer = case.answer("Nein, überhaupt nicht.")
         assert "neue Projekte" in answer["response"]
         assert case.current() == "M_EXPANSIVE"
@@ -98,8 +122,7 @@ def test_repeated_clarifications_reformulate_and_hold_item():
     finally:
         case.doCleanups()
 
-
-def test_uncertainty_remains_open_even_if_the_model_mistakes_it_for_refusal():
+def test_cannot_answer_uses_guide_offer_then_skips_after_repeat():
     from unittest.mock import patch
     from agents.judgment_agent import JudgmentResult
 
@@ -108,19 +131,75 @@ def test_uncertainty_remains_open_even_if_the_model_mistakes_it_for_refusal():
     try:
         case.setUp()
         case.start()
-        assessment = JudgmentResult(intent="refusal", sufficiency="insufficient")
-        with patch("agents.interview_orchestrator.judge_answer", return_value=assessment):
+        first_screen = case.answer("Ja.")
+        assert case.current() == "M_ELEVATED_CURRENT"
+        case.guide.current_question()["max_clarifications"] = 1
+
+        cannot_answer = JudgmentResult(
+            intent="cannot_answer",
+            sufficiency="insufficient",
+            reasoning="Participant cannot answer for the requested timeframe.",
+        )
+
+        with patch(
+            "agents.interview_orchestrator.judge_answer",
+            return_value=cannot_answer,
+        ):
+            first = case.answer(
+                "Damals war das anders, und zum letzten Monat kann ich nichts sagen."
+            )
+
+            assert case.current() == "M_ELEVATED_CURRENT"
+            assert case.guide.messages["gentle_intro"] in first["response"]
+            assert case.guide.messages["clarify_offer"] in first["response"]
+            assert case.guide.current_interaction_count("gentle") == 1
+            assert "Freude an Dingen" not in first["response"]
+
+            second = case.answer(
+                "Damals war das anders, und zum letzten Monat kann ich nichts sagen."
+            )
+
+        assert case.current() == "M_EXPANSIVE"
+        assert case.guide.records[-1]["status"] == "skipped"
+        assert case.guide.records[-1]["skip_reason"] == "cannot_answer"
+        assert case.guide.messages["skip_cannot_answer"] in second["response"]
+    finally:
+        case.doCleanups()
+
+def test_uncertainty_gets_one_gentle_followup_then_explicit_refusal_skips():
+    from unittest.mock import patch
+    from agents.judgment_agent import JudgmentResult
+
+    case = harness.TestDiamondMood()
+    case.guide_filename = str(GUIDE)
+    try:
+        case.setUp()
+        case.start()
+
+        assessment = JudgmentResult(
+            intent="refusal",
+            sufficiency="insufficient",
+        )
+
+        with patch(
+            "agents.interview_orchestrator.judge_answer",
+            return_value=assessment,
+        ):
             first = case.answer("Weiß ich nicht.")
-            second = case.answer("Ich kann mich gerade nicht erinnern.")
+
         assert case.current() == "M_ELEVATED"
         assert not case.guide.records
-        assert first["response"] != second["response"]
-        case.answer("Nein, ich möchte das nicht beantworten.")
+        assert case.guide.current_interaction_count("gentle") == 1
+        assert case.guide.messages["gentle_intro"] in first["response"]
+        assert case.guide.messages["clarify_offer"] in first["response"]
+
+        second = case.answer("Nein, ich möchte das nicht beantworten.")
+
+        assert case.current() == "M_EXPANSIVE"
         assert case.guide.records[0]["skip_reason"] == "refused"
         assert case.guide.records[0].get("screen_answer") is None
     finally:
         case.doCleanups()
-
 
 @pytest.mark.parametrize("item_id, previous_prefix, target", [
     ("M_PAST", "M_PREVIOUS_", "D_LOW_MOOD"),
@@ -479,7 +558,66 @@ def test_period_follow_up_requires_confirmed_yes(source, conditional, next_indep
     finally:
         case.doCleanups()
 
+def test_d_low_mood_few_days_does_not_meet_two_week_screen():
+    case = harness.TestDiamondMood()
+    case.guide_filename = str(GUIDE)
+    try:
+        case.setUp()
+        case.start()
 
+        for item_id in ("M_ELEVATED", "M_EXPANSIVE", "M_IRRITABLE"):
+            assert case.current() == item_id
+            case.answer("Nein.")
+
+        assert case.current() == "D_LOW_MOOD"
+
+        case.answer(
+            "Ja, letzte Woche war ich ein paar Tage ziemlich down "
+            "und hatte auf nichts Lust."
+        )
+
+        record = next(
+            row for row in case.guide.records
+            if row["item_id"] == "D_LOW_MOOD"
+        )
+        assert record["status"] == "answered"
+        assert record["screen_answer"] == "nein"
+        assert case.current() == "D_LOSS_INTEREST"
+        assert any(
+            row["item_id"] == "D_LOW_MOOD_CURRENT"
+            and row["status"] == "not_asked"
+            for row in case.guide.records
+        )
+    finally:
+        case.doCleanups()
+
+def test_d_low_mood_conflicting_duration_stays_unresolved():
+    case = harness.TestDiamondMood()
+    case.guide_filename = str(GUIDE)
+    try:
+        case.setUp()
+        case.start()
+
+        for item_id in ("M_ELEVATED", "M_EXPANSIVE", "M_IRRITABLE"):
+            assert case.current() == item_id
+            case.answer("Nein.")
+
+        assert case.current() == "D_LOW_MOOD"
+
+        response = case.answer(
+            "Ich krieg's nicht mehr zusammen: Es waren vielleicht nur ein paar "
+            "Tage, vielleicht aber auch drei Wochen."
+        )
+
+        assert case.current() == "D_LOW_MOOD"
+        assert all(
+            row["item_id"] != "D_LOW_MOOD"
+            for row in case.guide.records
+        )
+        assert response["response"]
+    finally:
+        case.doCleanups()
+        
 @pytest.mark.parametrize("lifetime,current,following", [
     ("M_ELEVATED", "M_ELEVATED_CURRENT", "M_PAST"),
     ("D_LOW_MOOD", "D_LOW_MOOD_CURRENT", "D_PAST"),
@@ -540,6 +678,19 @@ def test_voice_is_off_for_text_release():
     with patch.dict(app.app.config, {"VOICE_ENABLED": True}):
         assert client.get("/api/interview/start").get_json()["voice_enabled"] is True
 
+def test_session_cannot_start_without_research_consent():
+    from tests.test_diamond_mood import app
+
+    client = app.app.test_client()
+    response = client.post("/api/interview/session", json={
+        "research_consent": False,
+        "audio_consent": False,
+        "historical_retrieval_consent": False,
+        "consent_version": "v1",
+    })
+
+    assert response.status_code == 403
+    assert response.get_json()["error"] == "Research consent is required."
 
 def test_skipped_record_cannot_release_follow_up_even_with_a_stale_screen_value():
     guide = InterviewGuide(str(GUIDE))
@@ -548,3 +699,347 @@ def test_skipped_record_cannot_release_follow_up_even_with_a_stale_screen_value(
     })
     assert guide._move_to("M_ELEVATED_CURRENT")["id"] == "M_EXPANSIVE"
     assert guide.records[-1]["observed_answer"] is None
+@pytest.mark.parametrize("answer", [
+    "So Anfang Dezember bis jetzt ungefähr.",
+    "Anfang Dezember hat’s angefangen, und es läuft noch.",
+])
+def test_ongoing_episode_dates_advance_in_chat(answer):
+    case = harness.TestDiamondMood()
+    case.guide_filename = str(GUIDE)
+    try:
+        case.setUp()
+        case.start()
+        case.guide._move_to("D_RECENT_DATES")
+
+        reply = case.answer(answer)
+
+        assert case.current() == "D_RECENT_CHANGE"
+        assert case.guide.records[-1]["status"] == "answered"
+        assert reply["response"].endswith(
+            case.guide.current_question()["text"]
+        )
+    finally:
+        case.doCleanups()
+
+
+@pytest.mark.parametrize("generated,expected", [
+    (
+        "Wie haben Sie den Zeitraum von Anfang Dezember bis heute konkret erlebt?",
+        "Auf welchen ungefähren Zeitraum würden Sie diese Phase eingrenzen?",
+    ),
+    (
+        "Wann hat die Phase ungefähr aufgehört?",
+        "Wann hat die Phase ungefähr aufgehört?",
+    ),
+])
+def test_date_clarification_stays_focused(generated, expected):
+    from unittest.mock import patch
+
+    case = harness.TestDiamondMood()
+    case.guide_filename = str(GUIDE)
+    try:
+        case.setUp()
+        case.start()
+        case.guide._move_to("D_RECENT_DATES")
+
+        with patch(
+            "agents.interview_orchestrator.generate_clarification_question",
+            return_value=generated,
+        ):
+            reply = case.answer("Anfang Dezember.")
+
+        assert case.current() == "D_RECENT_DATES"
+        assert reply["response"].endswith(expected)
+
+        case.answer("Es läuft noch.")
+
+        assert case.current() == "D_RECENT_CHANGE"
+    finally:
+        case.doCleanups()
+
+@pytest.mark.parametrize("quote,valid", [
+    ('"Selbst duschen war mir zu viel."", ', True),
+    ("<<<Selbst duschen war mir zu viel.>>>", True),
+    ('"Duschen war kein Problem."", ', False),
+    ("<<<Duschen war kein Problem.>>>", False),
+    ("", False),
+])
+def test_open_answer_acknowledgement(quote, valid):
+    from unittest.mock import Mock, patch
+    from langchain_core.runnables import RunnableLambda
+    from agents.judgment_agent import OllamaLLM
+
+    guide = InterviewGuide(str(GUIDE))
+    guide._move_to("D_RECENT_DESCRIBE")
+
+    answer = "Selbst duschen war mir zu viel."
+    ack = "Das klingt sehr belastend."
+
+    raw = json.dumps({
+        "intent": "answer",
+        "sufficiency": "sufficient",
+        "evidence_quote": quote,
+        "acknowledgement": ack,
+        "reasoning": "Prepared test answer.",
+    })
+
+    fake = RunnableLambda(lambda _: raw)
+
+    with patch.multiple(
+        harness.app,
+        interview=guide,
+        recorder=Mock(database_enabled=False, session_id=None),
+        llm=OllamaLLM(model="test"),
+    ), patch.object(
+        OllamaLLM, "bind", return_value=fake
+    ) as bind:
+        reply = harness.app.app.test_client().post(
+            "/api/chat", json={"text": answer}
+        )
+
+    required = bind.call_args.kwargs["format"]["required"]
+
+    assert {"evidence_quote", "acknowledgement", "reasoning"} <= set(required)
+    assert reply.status_code == 200
+    assert guide.current_question()["id"] == "D_RECENT_DATES"
+    assert guide.records[-1]["judgment"]["evidence_quote"] == (
+        answer if valid else ""
+    )
+    assert (ack in reply.get_json()["response"]) == valid
+
+# EMSAG: Prevent participant echoes and preserve the current timeframe.
+@pytest.mark.parametrize("current, second, fallback, final", [
+    (False, "Hielt diese Stimmung mindestens zwei Wochen an?", False, "nein"),
+    (True, "Waren Sie im letzten Monat so niedergeschlagen?", False, "ja"),
+    (True, "War das so?", True, "nein"),
+    (True, "Mal mehr, mal weniger? War das im letzten Monat so?", True, "ja"),
+    (True, "Mal mehr, mal weniger – konnten Sie das im letzten Monat bestätigen?", True, "ja"),
+    (True, "Mal mehr, mal weniger. Waren Sie im letzten Monat niedergeschlagen?", True, "nein"),
+    (True, "Wie stark war das im letzten Monat?", True, "ja"),
+    (True, "Können Sie mir sagen, wie stark das im letzten Monat war?", True, "nein"),
+])
+def test_clarify_rejects_echo_and_keeps_month(monkeypatch, current, second, fallback, final):
+    from unittest.mock import Mock
+    from langchain_core.runnables import RunnableLambda
+    from agents.judgment_agent import JudgmentResult
+
+    guide = InterviewGuide(str(GUIDE))
+    guide._move_to("D_LOW_MOOD")
+    app = harness.app
+    monkeypatch.setattr(app, "interview", guide)
+    monkeypatch.setattr(app, "recorder", Mock(database_enabled=False, session_id=None))
+    client = app.app.test_client()
+
+    def say(text):
+        r = client.post("/api/chat", json={"text": text})
+        assert r.status_code == 200
+        return r.get_json()["response"]
+
+    if current:
+        say("Ja.")
+
+    item = "D_LOW_MOOD_CURRENT" if current else "D_LOW_MOOD"
+    assert guide.current_question()["id"] == item
+
+    model = Mock(side_effect=["Mal mehr, mal weniger?", second])
+    judgment = JudgmentResult(
+        intent="answer",
+        sufficiency="ambiguous",
+        reasoning="Test",
+    )
+
+    monkeypatch.setattr(app, "llm", RunnableLambda(lambda prompt: model(prompt)))
+    monkeypatch.setattr(
+        "agents.interview_orchestrator.judge_answer",
+        Mock(return_value=judgment),
+    )
+
+    # V17: screening items use the prepared follow-up first; this test covers the reserve path.
+    monkeypatch.setattr("agents.interview_orchestrator._fixed_screen_followup", lambda *_: None)
+    reply = say("Ja, eigentlich immer noch. Mal mehr, mal weniger.")
+
+    assert model.call_count == 2
+    assert guide.current_question()["id"] == item
+    assert reply.endswith(guide.active_prompt_text())
+    assert "Mal mehr" not in reply
+    assert reply.count("?") == 1
+
+    if current:
+        assert "im letzten Monat" in reply
+
+    if fallback:
+        assert reply.endswith("Traf das im letzten Monat auf Sie zu?")
+    else:
+        assert reply == second
+
+    if not fallback:
+        # V17: a bare yes or no to a question written by the model does not decide the item.
+        model.side_effect = None
+        model.return_value = ""
+        say(final)
+        assert not any(r["item_id"] == item and r.get("screen_answer") for r in guide.records)
+        return
+    say(final)
+
+    record = next(r for r in guide.records if r["item_id"] == item)
+    assert record["screen_answer"] == final
+
+
+@pytest.fixture
+def scripted_chat(monkeypatch):
+    """Run the real chat route and both agents with scripted model outputs."""
+    from unittest.mock import Mock
+    from langchain_core.runnables import RunnableLambda
+
+    guide = InterviewGuide(str(GUIDE))
+    model = Mock()
+    monkeypatch.setattr(harness.app, "interview", guide)
+    monkeypatch.setattr(harness.app, "recorder", Mock(database_enabled=False, session_id=None))
+    monkeypatch.setattr(harness.app, "llm", RunnableLambda(lambda prompt: model(prompt.to_string())))
+    client = harness.app.app.test_client()
+
+    def say(text):
+        response = client.post("/api/chat", json={"text": text})
+        assert response.status_code == 200
+        return response.get_json()["response"]
+
+    return guide, model, say
+
+
+@pytest.mark.parametrize("stale_quote", [False, True], ids=["latest", "earlier"])
+def test_current_screen_uses_latest_reply_after_clarification(scripted_chat, monkeypatch, stale_quote):
+    guide, model, say = scripted_chat
+    monkeypatch.setattr("agents.interview_orchestrator._fixed_screen_followup", lambda *_: None)  # reserve path
+    guide._move_to("D_LOW_MOOD")
+    say("Ja.")
+    assert guide.current_question()["id"] == "D_LOW_MOOD_CURRENT"
+
+    earlier = "Ja, eigentlich immer noch. Mal mehr, mal weniger."
+    latest = "Ja, letzten Monat ging’s mir auch so. An manchen Tagen halt schlimmer als an anderen."
+    followup = "Traf das im letzten Monat auf Sie zu?"
+    retry = "Ist diese Stimmung im letzten Monat aufgetreten?"
+    model.side_effect = [
+        json.dumps(dict(intent="answer", sufficiency="ambiguous", evidence_quote=earlier)),
+        followup,
+        json.dumps(dict(intent="answer", sufficiency="sufficient", screen_answer="ja",
+                        evidence_quote=earlier if stale_quote else latest)),
+        "Mal mehr, mal weniger – konnten Sie das im letzten Monat bestätigen?",
+        retry,
+    ]
+
+    assert say(earlier) == followup
+    reply = say(latest)
+    prompt = model.call_args_list[2].args[0]
+    assert prompt.index(earlier) < prompt.index(followup)
+    assert prompt.index(followup) < prompt.index("THIS IS THE LATEST ANSWER") < prompt.index(latest)
+
+    records = [r for r in guide.records if r["item_id"] == "D_LOW_MOOD_CURRENT"]
+    if stale_quote:
+        # Stay on this item without echoing the first turn in the next question.
+        assert not records
+        assert guide.current_question()["id"] == "D_LOW_MOOD_CURRENT"
+        # The approved explanation comes before a wording by the model.
+        assert reply.endswith(guide.current_question()["clarification_text"]) and "Mal mehr" not in reply
+    else:
+        assert records[0]["screen_answer"] == "ja"
+        assert records[0]["judgment"]["evidence_quote"] == latest
+        assert guide.current_question()["id"] == "D_LOSS_INTEREST"
+        assert reply.endswith(guide.current_question()["text"])
+
+
+def test_chat_rotates_das_klingt_but_keeps_empathy(scripted_chat):
+    guide, model, say = scripted_chat
+    empathy = "Das klingt wirklich belastend."
+    turns = [
+        ("Nee, so extrem gut drauf war ich eigentlich noch nie.", "nein",
+         "Das klingt, als hätten Sie eine sehr normale Stimmung erlebt."),
+        ("Nö, sowas kenn ich auch nicht von mir.", "nein", "Das klingt, als hätten Sie das nie erlebt."),
+        ("So eine gereizte Phase hatte ich nie.", "nein", "Das klingt nach einer klaren Aussage."),
+        ("Ja, seit drei Wochen bin ich traurig und fühle mich allein.", "ja", empathy),
+        ("Ja, im letzten Monat war das auch so.", "ja", "Das klingt gerade echt schwer."),
+    ]
+    model.side_effect = [
+        json.dumps(dict(intent="answer", sufficiency="sufficient", screen_answer=screen,
+                        evidence_quote=answer, acknowledgement=ack))
+        for answer, screen, ack in turns
+    ]
+    replies = [say(answer) for answer, _, _ in turns]
+    assert model.call_count == len(turns)
+    assert [i for i, reply in enumerate(replies) if "das klingt" in reply.casefold()] == [3]
+    assert replies[3].startswith(empathy)
+    assert guide.current_question()["id"] == "D_LOSS_INTEREST"
+    guide.reset()
+    assert guide.next_acknowledgement(empathy) == empathy
+
+
+def test_chat_uses_guide_feedback_for_a_factual_reply(scripted_chat):
+    guide, model, say = scripted_chat
+    answer = "Nee, so extrem gut drauf war ich eigentlich noch nie."
+    model.return_value = json.dumps(dict(
+        intent="answer", sufficiency="sufficient", screen_answer="nein",
+        evidence_quote=answer, acknowledgement="",
+    ))
+
+    reply = say(answer)
+    instructions = " ".join(model.call_args.args[0].split())
+    assert 'return "" for acknowledgement' in instructions
+    assert 'even if the answer starts with "Nein"' in instructions
+    assert guide.current_question()["id"] == "M_EXPANSIVE"
+    assert reply == guide.messages["acknowledge"] + " " + guide.presentation_text()
+
+
+@pytest.mark.parametrize("suggestion", [
+    pytest.param("Das klingt nach einer ruhigen Zeit für Sie.", id="calm-period"),
+    pytest.param("Das klingt nach einer ziemlich normalen Stimmung.", id="normal-mood"),
+    pytest.param("Das klingt nach einer entspannten Phase.", id="relaxed-phase"),
+    pytest.param("Das klingt nach einem stabilen Verlauf.", id="stable-course"),
+    pytest.param("Das klingt nach einem unauffälligen Alltag.", id="unremarkable-routine"),
+])
+def test_chat_filters_unfounded_interpretation_before_empathy(scripted_chat, suggestion):
+    guide, model, say = scripted_chat
+    neutral = "Nee, so extrem gut drauf war ich eigentlich noch nie."
+    distress = "Nein, so eine Phase hatte ich nie. Ich fühle mich aber sehr allein."
+    empathy = "Das klingt wirklich belastend."
+    model.side_effect = [
+        json.dumps(dict(intent="answer", sufficiency="sufficient", screen_answer="nein",
+                        evidence_quote=text, acknowledgement=feedback))
+        for text, feedback in [(neutral, suggestion), (distress, empathy)]
+    ]
+
+    # Start with a fresh guide so the cooldown cannot mask an invalid interpretation.
+    first = say(neutral)
+    assert guide.current_question()["id"] == "M_EXPANSIVE"
+    assert first == guide.messages["acknowledge"] + " " + guide.presentation_text()
+
+    # A rejected suggestion must not suppress the next appropriate acknowledgement.
+    second = say(distress)
+    assert model.call_count == 2
+    assert guide.current_question()["id"] == "M_IRRITABLE"
+    assert second == empathy + " " + guide.presentation_text()
+
+
+@pytest.mark.parametrize("answer, screen, empathy", [
+    pytest.param("Ja, seit drei Wochen bin ich traurig und fühle mich allein.",
+                 "ja", "Das klingt wirklich belastend.", id="loneliness"),
+    pytest.param("Ja, seit dem Tod meines Opas bin ich schon drei Wochen richtig traurig.",
+                 "ja", "Es tut mir leid, dass Sie Ihren Opa verloren haben.", id="bereavement"),
+    pytest.param("Ja, die letzten drei Wochen waren echt schwer für mich.",
+                 "ja", "Das klingt nach einer schweren Zeit für Sie.", id="difficult-period"),
+    pytest.param("Nein, so eine Phase hatte ich nie. Aber ich fühle mich gerade richtig allein.",
+                 "nein", "Das klingt nach einer sehr einsamen Situation.", id="distress-after-no"),
+])
+def test_chat_preserves_grounded_empathy(scripted_chat, answer, screen, empathy):
+    guide, model, say = scripted_chat
+    guide._move_to("D_LOW_MOOD")
+    model.return_value = json.dumps(dict(
+        intent="answer", sufficiency="sufficient", screen_answer=screen,
+        evidence_quote=answer, acknowledgement=empathy,
+    ))
+
+    reply = say(answer)
+    expected_item = "D_LOW_MOOD_CURRENT" if screen == "ja" else "D_LOSS_INTEREST"
+    assert guide.current_question()["id"] == expected_item
+    # Flask adds the project introduction before the current-period question.
+    item = guide.current_question()
+    intro = item["intro"] if screen == "ja" else ""
+    assert reply == " ".join(filter(None, (empathy, intro, item["text"])))

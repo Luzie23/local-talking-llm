@@ -26,14 +26,22 @@ def main():
     from session_record import SessionRecorder
 
     model = create_llm("ollama", args.model, temperature=0.2)
-    profile = json.loads((ROOT / "study_content/patient_profiles/P1_bipolar_cooperative.json").read_text())
+    profile = json.loads((ROOT / "study_content/patient_profiles/P3_bipolar_vague.json").read_text())    
     args.out.mkdir(exist_ok=True, parents=True)
     for _ in range(args.runs):
-        directory = Path(tempfile.mkdtemp(prefix="p1-", dir=args.out))
+        directory = Path(tempfile.mkdtemp(prefix="p3-", dir=args.out))
         app.interview.reset()
         app.recorder = SessionRecorder(app.interview, directory=str(directory), database_enabled=False)
         app.recorder.start(study_mode="patient_simulation")
-        app.recorder.metadata.update(profile_id=profile["profile_id"], model=args.model, patient_temperature=0.2)
+        app.recorder.metadata.update(
+            profile_id=profile["profile_id"],
+            profile_version=profile.get("profile_version", "1.0"),
+            interaction_style=profile["interaction_style"],
+            clinical_profile=profile["clinical_profile"],
+            run_id=directory.name,
+            model=args.model,
+            patient_temperature=0.2,
+        )
         app.llm = model
         patient = PatientAgent(model, profile)
         client = app.app.test_client()

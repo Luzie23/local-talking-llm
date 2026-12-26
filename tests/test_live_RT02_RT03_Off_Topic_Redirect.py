@@ -43,7 +43,7 @@ def real_llm():
     """Use the configured real LLM, defaulting to local Gemma3."""
     return llm_provider.create_llm(
         provider=os.getenv("RT01_LLM_PROVIDER", "ollama"),
-        model=os.getenv("RT01_LLM_MODEL", "gemma3"),
+        model=os.getenv("RT01_LLM_MODEL", "gemma3:4b"),
         temperature=0.0,
     )
 

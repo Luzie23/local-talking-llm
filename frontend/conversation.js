@@ -126,9 +126,11 @@ startChecklist: [
      KEIN Gate/Interrupt. Nutzt dieselben Kontakte wie der Abbruch-Flow
      (cfg.exit.supportResources), um Inhalte nicht doppelt pflegen zu müssen. */
   safetyHintVisible: false,
+  interviewPaused: false,  // true, sobald eine Sicherheitsantwort das Interview angehalten hat
   safety: {
     bannerTitle: "Falls Sie gerade über Suizidgedanken oder Selbstverletzung sprechen",
     bannerText: "Ich habe in Ihrer Antwort ein Stichwort erkannt, das auf Suizidgedanken oder Selbstverletzung hinweisen könnte. Daher erhalten Sie aus Sicherheitsgründen diese Nachricht. Die folgenden Stellen sind kostenlos und unabhängig von dieser Studie erreichbar. Das Interview läuft in der Zwischenzeit ganz normal weiter. Sie können es jedoch jederzeit mit einem Klick oben rechts beenden.",
+    bannerTextPaused: "Aufgrund Ihrer Antwort halte ich das Interview hier an. Die folgenden Stellen sind kostenlos und unabhängig von dieser Studie erreichbar.",
     dismissLabel: "Verstanden"
   },
 
@@ -184,6 +186,8 @@ startChecklist: [
     finalThanksText:    "Das Interview ist beendet. Sie können dieses Fenster jetzt schließen.",
     finalWithdrawTitle: "Studie beendet",
     finalWithdrawText:  "Es werden keine weiteren Daten von Ihnen erhoben. Sie können dieses Fenster jetzt schließen.",
+
+    finalNotSavedText:  "Das Interview ist für Sie beendet. Ihre Entscheidung konnte wegen eines technischen Problems nicht gespeichert werden. Bitte informieren Sie das Studienteam.",
 
     /* NOCH NICHT VERDRAHTET — soll später bestimmen, ob Prolific-spezifische
        Texte ("zurück zu Prolific" o. Ä.) oder Vor-Ort-Texte gezeigt werden.
@@ -349,6 +353,7 @@ async function stopMicRecording() {
   const formData = new FormData();
   formData.append("audio", wavBlob, "speech.wav");
   formData.append("language", "de");
+  formData.append("session_id", window.CONVERSATION.sessionId || "");
 
   try {
     const response = await fetch("/api/chat/audio", {
@@ -670,6 +675,7 @@ async function readStreamedReply(response, msg, revision) {
         const insertIndex = messages.indexOf(msg);
         messages.splice(insertIndex, 0, { role: "user", text: data.transcript || "" });
         if (data.paused) {
+          window.CONVERSATION.interviewPaused = true;
           interviewFinished = true;
         }
         if (data.safety_flag) {
@@ -768,6 +774,7 @@ async function sendChatMessage(text) {
   }
 
   chatRequestInProgress = true;
+  let unsentText = "";
   const sentAt = performance.now();
 
   window.CONVERSATION.messages.push({ role: "user", text: trimmed });
@@ -778,7 +785,7 @@ async function sendChatMessage(text) {
     const response = await fetch("/api/chat", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ text: trimmed }),
+      body: JSON.stringify({ text: trimmed, session_id: window.CONVERSATION.sessionId }),
     });
 
     if (!response.ok) {
@@ -787,6 +794,8 @@ async function sendChatMessage(text) {
         role: "clinician",
         text: errorBody.error || `Server error ${response.status}`,
       });
+      // Nicht gespeichert: Text zurück ins Eingabefeld, damit niemand neu tippen muss.
+      unsentText = errorBody.retry ? trimmed : "";
     } else {
       const result = await response.json();
       const reply = result.response || "No response from server.";
@@ -803,6 +812,8 @@ async function sendChatMessage(text) {
         role: "clinician",
         text: reply,
       });
+      window.CONVERSATION.interviewPaused = !!result.paused;
+      unsentText = result.technical_pause ? trimmed : "";
       if (result.finished || result.paused) {
         window.CONVERSATION.interviewFinished = true;
       }
@@ -819,7 +830,14 @@ async function sendChatMessage(text) {
     chatRequestInProgress = false;
     window.CONVERSATION.clinicianTyping = false;
     window.CONVERSATION.turnDone = true; // Verlauf-Button darf ab jetzt erscheinen
-    render();
+    // Auf der Exit-Seite nicht neu zeichnen: das würde den eingetippten Grund löschen.
+    if (!window.CONVERSATION.exitOpen) {
+      render();
+    }
+    const field = document.querySelector(".field");
+    if (unsentText && field && !field.value) {
+      field.value = unsentText;
+    }
   }
 }
 function setupTextInput() {
@@ -1126,7 +1144,33 @@ function confirmAbort() {
   window.CONVERSATION.exitStepIndex = 0;
   window.CONVERSATION.exitOpen = true;
   window.onAbortConfirmed();
+  reportEarlyEnd();
   render();
+}
+
+// Meldet dem Server den vorzeitigen Abbruch (MAGI-38). Ohne diese Meldung bliebe die
+// Sitzung "in_progress". Der zweite Aufruf ergänzt Grund und Studienentscheid.
+// Liefert true, wenn der Server den Abbruch gespeichert hat; bei Störungen drei Versuche.
+async function reportEarlyEnd(details) {
+  if (!window.CONVERSATION.sessionId) {
+    return true;
+  }
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    if (attempt) await new Promise((resolve) => setTimeout(resolve, 700));
+    try {
+      const response = await fetch("/api/interview/end", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ session_id: window.CONVERSATION.sessionId, ...details }),
+        keepalive: true,
+      });
+      if (response.ok) return true;
+      if (response.status === 409) break; // Sitzung ist nicht mehr aktiv
+    } catch (error) {
+      console.error("[exit] Abbruch nicht gespeichert:", error.message);
+    }
+  }
+  return false;
 }
 
 // Vom .endbar-Button nach normalem Abschluss — direkt in den Exit-Flow,
@@ -1163,13 +1207,23 @@ function skipExitReason() {
 // Overlay-Ebene über dem Interview. Die finale Bestätigung wird auf
 // DERSELBEN Seite gezeigt (siehe renderExitFlow() in index.html), nicht in
 // einer separaten Ansicht, die das Interview daneben wieder sichtbar macht.
-function finishExit(choice) {
+async function finishExit(choice) {
+  if (window.CONVERSATION.exitChoiceMade) {
+    return; // Die erste Entscheidung gilt; ein zweiter Klick darf ihr nicht widersprechen.
+  }
+  window.CONVERSATION.exitChoiceMade = true;
   window.onExitChoice(choice);
+  if (window.CONVERSATION.exitViaAbort) {
+    // Erst speichern, dann weiterleiten: sonst ginge die Entscheidung bei einer Störung verloren.
+    window.CONVERSATION.exitNotSaved = !(await reportEarlyEnd({
+      reason: window.CONVERSATION.exitReason || "", leave_study: choice === "withdraw",
+    }));
+  }
   window.CONVERSATION.exitFinalChoice = choice;
   window.CONVERSATION.interviewEnded = true;
   const url = choice === "withdraw" ? window.CONVERSATION.exit.withdrawUrl : window.CONVERSATION.exit.completionUrl;
   render();
-  if (url) {
+  if (url && !window.CONVERSATION.exitNotSaved) {
     window.location.href = url;
   }
 }

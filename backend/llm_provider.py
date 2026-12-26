@@ -71,7 +71,12 @@ def create_llm(provider: str, model: str | None = None, api_key: str | None = No
         send messages to.
     """
     if provider == "ollama":
-        return OllamaLLM(model=model or "gemma3:4b", temperature=temperature, base_url="http://localhost:11434")
+        # A frozen model must not block the interview: after the limit the turn counts as a
+        # technical failure and can be repeated. num_predict ends a reply that never stops. Slow computers can raise the limit.
+        timeout = float(os.environ.get("LLM_TIMEOUT_SECONDS", "180"))
+        return OllamaLLM(model=model or "gemma3:4b", temperature=temperature, base_url="http://localhost:11434",
+                         client_kwargs={"timeout": timeout}, num_predict=1024)
+        #return OllamaLLM(model=model or "gemma3:latest", temperature=temperature, base_url="http://localhost:11434")
     elif provider == "minimax":
         from langchain_openai import ChatOpenAI
 

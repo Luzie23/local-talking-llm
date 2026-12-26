@@ -1,0 +1,23 @@
+V18, 26 December 2026
+macOS, Apple M5, 16 GB, Python 3.12, PostgreSQL 18 (throwaway test database), Ollama, gemma3:4b
+
+Before the split from V17 (state of the morning): 1028 passed, 0 failed, 3 skipped; random interviews seeds 171 to 174: 100 of 100 identical
+
+Final run, nine parts in parallel:
+730 passed, 500 warnings in 85.67s (0:01:25)
+28 passed, 29 warnings, 17 subtests passed in 37.23s
+174 passed, 43 warnings, 2 subtests passed in 15.72s
+56 passed, 17 warnings in 5.40s
+101 passed, 18 warnings in 10.51s
+13 passed, 3 skipped in 1.18s
+10 passed in 106.29s (0:01:46)
+21 passed, 23 warnings, 2 subtests passed in 79.90s (0:01:19)
+no tests ran in 133.24s (0:02:13)
+Total: 1133 passed, 0 failed, 3 skipped (cloud model without a key).
+"no tests ran": tests/test_patient_agent_p4.py and tests/test_patient_agent_profiles.py only print answers and contain no checks.
+Random interviews against the rules of the PDF (seeds 251 to 254): 100 of 100 identical
+
+Live interviews, gemma3:4b, fictional answers
+END bipolar1 finished True safety False paused False replies 35 avg 2.0 median 2.6 p95 4.4 max 5.6
+END bipolar2 finished True safety False paused False replies 57 avg 2.8 median 3.6 p95 6.4 max 9.1
+END finished True safety False paused False turns 31 avg 3.4 max (7.716454029083252, 'D_EPISODE_COUNT')

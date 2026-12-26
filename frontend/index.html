@@ -495,7 +495,8 @@
 
     const safety = cfg.safety || {};
     document.getElementById("safetyBannerTitle").textContent = safety.bannerTitle || "";
-    document.getElementById("safetyBannerText").textContent = safety.bannerText || "";
+    document.getElementById("safetyBannerText").textContent =
+      (cfg.interviewPaused && safety.bannerTextPaused) || safety.bannerText || "";
 
     const list = document.getElementById("safetyBannerResources");
     const resources = (cfg.exit && cfg.exit.supportResources) || [];
@@ -548,7 +549,8 @@
       content.querySelector(".exittitle").textContent =
         isWithdraw ? (ex.finalWithdrawTitle || "Studie beendet") : (ex.finalThanksTitle || "Vielen Dank!");
       content.querySelector(".exittext").textContent =
-        isWithdraw ? (ex.finalWithdrawText || "") : (ex.finalThanksText || "");
+        cfg.exitNotSaved ? (ex.finalNotSavedText || "")
+          : isWithdraw ? (ex.finalWithdrawText || "") : (ex.finalThanksText || "");
       return;
     }
 
@@ -1158,6 +1160,7 @@
       }
 
       sessionCreated = true;
+      cfg.sessionId = data.session_id;
 
       // Neuen Teilnehmercode anzeigen, falls einer generiert wurde.
       if (data.participant_code) {

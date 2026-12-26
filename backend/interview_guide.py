@@ -39,6 +39,7 @@ from dataclasses import asdict
 
 import yaml
 
+from agents.answer_evidence import DETAIL_KINDS
 from backend.agents.diagnosis_agent import (
     BranchAdvisor, BranchContext, BranchProposal, DiagnosisAgent, ScreenCheck,
 )
@@ -71,7 +72,8 @@ DEFAULT_MESSAGES = {
         "system_error": "Entschuldigung, bei der Verarbeitung gab es ein technisches Problem. "
                         "Könnten Sie Ihre Antwort bitte noch einmal senden?",
         "paused": "Es gibt gerade ein anhaltendes technisches Problem. Das Interview ist pausiert. "
-                  "Bitte wenden Sie sich an das Studienteam.",
+                  "Bitte wenden Sie sich an das Studienteam. Ihre bisherigen Antworten bleiben erhalten. "
+                  "Sobald das Problem behoben ist, senden Sie Ihre letzte Antwort hier einfach noch einmal.",
         "acknowledge": "Danke für Ihre Antwort.",
         "rephrase_unavailable": "Ich konnte die Frage gerade nicht verständlich umformulieren.",
     },
@@ -82,7 +84,8 @@ DEFAULT_MESSAGES = {
         "system_error": "Sorry, there was a technical problem processing your answer. "
                         "Could you please send it again?",
         "paused": "There is an ongoing technical problem. The interview is paused. "
-                  "Please contact the study team.",
+                  "Please contact the study team. Your previous answers are kept. "
+                  "Once the problem is solved, simply send your last answer here again.",
         "acknowledge": "Thank you for your answer.",
         "rephrase_unavailable": "I couldn't make the question clearer just now.",
     },
@@ -123,14 +126,26 @@ _EXPLICIT_YES = re.compile(
 _EXPLICIT_NO = re.compile(
     r"nein(?:[,.! ]+(?:(?:überhaupt|gar|absolut|wirklich|definitiv|bestimmt|eindeutig) nicht|"
     r"auf keinen fall|noch nie|nie|das stimmt nicht|das trifft nicht zu|das war nicht so|"
+    r"das war (?:bei mir |auch )*(?:gar |noch )?(?:nicht|nie) so|(?:das )?(?:war|ist|gab es) bei mir (?:auch |gar )?nicht(?: so| der fall)?|"
+    r"bei mir (?:auch |gar )?nicht|(?:das|so ?was|so etwas|so eine (?:zeit|phase)) (?:kenne|kannte|hatte) ich (?:auch |gar )*(?:nicht|nie)|"
     r"das hatte ich (?:gar )?nicht))?|"
     r"(?:überhaupt|gar|absolut|definitiv) nicht|auf keinen fall|noch nie|das trifft nicht zu",
 )
 
 
+# "Ach so. Nein, ..." after an explanation is an answer, not another question.
+_LEAD_IN = re.compile(r"^(?:(?:ach so|achso|ach|ah|aha|okay|ok|verstehe|ich verstehe|alles klar|danke|hm+|also)[,.! …]+)+")
+
+
+def without_lead_in(answer: str) -> str:
+    """"Okay, nein." -> "nein." (lower case)"""
+    return _LEAD_IN.sub("", " ".join(answer.casefold().split()))
+
+
 def explicit_yes_no(answer: str) -> str | None:
     """Recognize standalone, unqualified German affirmations and denials."""
     normalized = " ".join(answer.casefold().strip().rstrip(".!").split())
+    normalized = without_lead_in(normalized)
     if _EXPLICIT_YES.fullmatch(normalized):
         return "ja"
     if _EXPLICIT_NO.fullmatch(normalized):
@@ -183,7 +198,7 @@ class InterviewGuide:
         self.source_bound_followups = bool(data.get("source_bound_followups", False))
         #emsag 18.10.2026 extra changes:
 
-        if self.guide_id == "diamond_mood_de" and self.guide_version.startswith("1.5.02-v13."):
+        if self.guide_id == "diamond_mood_de" and self.guide_version.startswith(("1.5.02-v13.", "1.5.02-v17.", "1.5.02-v18.")):
             if not (self.literal_delivery and self.source_bound_followups and self.evidence_screening):
                 raise GuideConfigError("DIAMOND requires literal wording, source-bound follow-ups and evidence screening.")
 
@@ -201,6 +216,8 @@ class InterviewGuide:
         lang = self.language if self.language in DEFAULT_MESSAGES else "de"
         self.messages = dict(DEFAULT_MESSAGES[lang])
         self.messages.update(data.get("interaction_messages") or {})
+        self._message_alternatives = data.get("message_alternatives") or {}
+        self._message_index: dict[str, int] = {}
         alternatives = data.get("acknowledgement_alternatives") or []
         self._acknowledgements = [self.messages["acknowledge"]]
         self._acknowledgements.extend(alternatives)
@@ -256,6 +273,13 @@ class InterviewGuide:
                     "note": (question.get("note") or "").strip(),
                     "negative_answer_gate": question.get("negative_answer_gate"),
                     "answer_gate": question.get("answer_gate"),
+                    # V17: last-month severity block, decided from the episode outcome.
+                    "episode_gate": question.get("episode_gate"),
+                    # V17: yes/no reading of symptom questions, used by the printed skip rules.
+                    "closed_question": bool(question.get("closed_question", False)),
+                    "yes_needs_description": bool(question.get("yes_needs_description", False)),
+                    # V17: printed parts of a compound question asked once if the answer omits them.
+                    "required_details": question.get("required_details") or [],
                     "binary_screen": bool(question.get("binary_screen", False)),
                     "evidence_screen": self.evidence_screening,
                     "unless_screen_no": question.get("unless_screen_no"),
@@ -312,6 +336,18 @@ class InterviewGuide:
                 if not self.evidence_screening or q["ask"] or not q["binary_screen"]:
                     raise GuideConfigError(f"Invalid screen group {q['id']!r}.")
                 self._validate_screen_sources(q, q["screen_group"])
+            for detail in q["required_details"]:
+                wording = detail.get("question") if isinstance(detail, dict) else None
+                if (
+                    not wording or detail.get("kind") not in DETAIL_KINDS or not q["closed_question"]
+                    or q["safety_relevant"] or not (wording in q["text"] or wording in q["probes"])
+                ):
+                    raise GuideConfigError(f"Follow-up detail of {q['id']!r} must use the item's printed wording.")
+            if (gate := q["episode_gate"]) is not None and (
+                q["ask"] or gate.get("episode") not in ("M", "D")
+                or self._index_by_id.get(gate.get("otherwise"), -1) <= i
+            ):
+                raise GuideConfigError(f"Invalid episode gate {q['id']!r}.")
             target = q["next_step"]
             if target not in (None, END_MARKER) and target not in self._index_by_id:
                 raise GuideConfigError(
@@ -450,6 +486,14 @@ class InterviewGuide:
                     self._current_index += 1
                     self._reset_item_state()
                     continue
+            if self.literal_delivery and item["id"].startswith("B2_LAST_MONTH_"):
+                from agents.printed_routes import bipolar_ii_severity_due
+                if not bipolar_ii_severity_due(self.records):
+                    self.records.append(dict(item_id=item["id"], status="not_asked", source_page=52,
+                                             not_asked_reason="conditional_question"))
+                    self._current_index += 1
+                    self._reset_item_state()
+                    continue
             earlier = item["optional_followup_answered_by"]
             earlier_refused = earlier and any(
                 record["item_id"] == earlier and record.get("skip_reason") == "refused"
@@ -493,7 +537,7 @@ class InterviewGuide:
                 continue
             if item["ask"] and not source:
                 break
-            needs_answers = source or item["screen_group"] or item["negative_answer_gate"] or item["answer_gate"]
+            needs_answers = item["episode_gate"] or source or item["screen_group"] or item["negative_answer_gate"] or item["answer_gate"]
             if answers is None and needs_answers:
                 answers = self._screen_answers()
             observed = (answers or {}).get(source)
@@ -556,7 +600,8 @@ class InterviewGuide:
 
         if self.literal_delivery and item.get("not_asked_reason") == "clinical_review":
             from agents.printed_routes import clinician_review
-            record.update(clinician_review(item["id"], self.records, self.clinical_reviewer))
+            record.update(self._episode_reviews.get(item["id"])
+                          or clinician_review(item["id"], self.records, self.clinical_reviewer))
         target = self._successor_of(item)
         if item["ask"]:
             prerequisite = item["requires_screen_yes"] or item["unless_screen_no"]
@@ -585,6 +630,22 @@ class InterviewGuide:
 
         negative_gate = item.get("negative_answer_gate")
         answer_gate = item.get("answer_gate")
+        if gate := item.get("episode_gate"):
+            # Printed pages 48, 52 and 56: severity is asked for a past episode without a current one.
+            from agents.printed_routes import clinician_review, episode_status, mania_only_earlier
+            prefix = gate["episode"]
+            review_id = f"{prefix}_EPISODE_REVIEW"
+            if self.clinical_reviewer and review_id not in self._episode_reviews:
+                # The clinician decides the episode here, once. The review item reuses the result.
+                self._episode_reviews[review_id] = clinician_review(review_id, self.records, self.clinical_reviewer)
+            outcomes = self._episode_reviews.get(review_id, {}).get("episode_outcomes")
+            status = episode_status(prefix, self.records, answers, outcomes)
+            answers = {**answers, **status}
+            answer_gate = {"requires": {f"{prefix}_RECENT_EPISODE": "nein", f"{prefix}_PREVIOUS_EPISODE": "ja"},
+                           "otherwise": gate["otherwise"]}
+            if prefix == "M" and mania_only_earlier(self.records, status, outcomes):
+                answers.update(M_RECENT_MANIC_EPISODE="nein")
+                answer_gate["requires"] = {"M_RECENT_MANIC_EPISODE": "nein", "M_PREVIOUS_EPISODE": "ja"}
         if negative_gate or answer_gate:
             required = (
                 {source: "nein" for source in negative_gate["items"]}
@@ -651,6 +712,10 @@ class InterviewGuide:
         turns = record["turns"]
         answer = turns[-1]["answer"] if turns else ""
         match = _EPISODE_DATE_RANGE.search(answer.strip())
+        if item["id"].endswith("RECENT_DATES"):
+            from agents.printed_routes import previous_period_only
+            if previous_period_only(answer):
+                return None  # the same check as for a direct answer: these dates lie before the last month
         if match and len(re.findall(_GERMAN_DATE, answer, re.IGNORECASE)) == 2:
             return {"item_id": record["item_id"], "turn": len(turns), "quote": match[1]}
         return None
@@ -696,6 +761,15 @@ class InterviewGuide:
         # Agent so a clarification answer is judged together with the first
         # answer, not in isolation.
         self.item_turns: list[dict] = []
+        self.item_answer: str | None = None
+        self.item_details: dict[str, str] = {}
+        self.pending_detail: dict | None = None
+        self.unresolved_replies = 0
+        self.off_topic_replies = 0
+        self.safety_rechecked = False
+        self.turns_without_answer: set[int] = set()
+        self.detail_turns: dict[int, str] = {}  # reply position -> follow-up detail it was about
+        self.free_question_pending = False  # the open follow-up was written by the model
         self.consecutive_system_errors = 0
         # EMSAG: Track unsuccessful attempts separately by response type.
         self._interaction_counts = {
@@ -748,31 +822,38 @@ class InterviewGuide:
 
     #EMSAG: RT01: Clarification Request should not cut the budget
     # EMSAG: RT01: Allow unlimited clarification and rephrasing.
-    def start_clarification(self, clarification_text: str, kind: str = "clarification") -> bool:
+    def start_clarification(
+        self,
+        clarification_text: str,
+        kind: str = "clarification",
+    ) -> bool:
         """
-        Store a clarification or rephrasing for the current item.
-        Clarification count is tracked for documentation, not as a limit.
+        Store a clarification only if the current item's follow-up budget
+        permits another attempt.
         """
         question = self.current_question()
 
         if question is None:
             return False
 
-        # EMSAG: Respect explicit item-level clarification restrictions.
+   
         if not question.get("allow_clarification", True):
             return False
 
-        # Keep the total count for session records.
+        # The numeric legacy budget does not block clarifications.
+        # Off-topic and cannot-answer limits are enforced by navigation
+        # using their separate interaction counters.
         self._clarifications_used_for_current += 1
 
-        # Rephrasing requests do not consume redirect/clarification attempts.
         if kind in self._interaction_counts:
             self._interaction_counts[kind] += 1
 
         self._awaiting_followup_answer = True
         self._pending_followup_kind = kind
         self.pending_followup_text = clarification_text
+
         return True
+
 
     #EMSAG: RT01: Clarification Request should not cut the budget
     def pending_kind(self) -> str | None:
@@ -831,8 +912,47 @@ class InterviewGuide:
             next_item_id = destination
         return next_item_id
 
-    def next_acknowledgement(self, candidate: str = "") -> str:
-        """Rotate through the guide's feedback phrases within this interview."""
+    def is_stock_acknowledgement(self, text: str) -> bool:
+        """True for the guide's rotating feedback phrases, False for a reply-specific sentence."""
+        return text in self._acknowledgements
+
+    def next_message(self, key: str) -> str:
+        """The fixed text for this key, alternating with the guide's alternatives."""
+        options = [self.messages[key], *self._message_alternatives.get(key, [])]
+        index = self._message_index.get(key, 0)
+        self._message_index[key] = index + 1
+        return options[index % len(options)]
+
+    def next_acknowledgement(self, candidate: str = "", empathic: tuple[str, ...] = ()) -> str:
+        """Rotate through the guide's feedback phrases within this interview.
+
+        `empathic` replaces an unusable candidate after a stated burden, so the same
+        sentence is not repeated within the last three replies.
+        """
+        # EMSAG: Avoid repetitive and interpretive acknowledgements.
+        if self.literal_delivery and self.language == "de":
+            opening = candidate.casefold()
+
+            if opening.startswith("das klingt"):
+                interpretation = re.match(
+                    r"^das klingt(?:,?\s+als\b|"
+                    r"\s+nach einer (?:klaren|eindeutigen) (?:aussage|antwort)\b|"
+                    r"\s+nach\b.*\b(?:ruhig|normal|entspannt|stabil|unauffällig)\w*"
+                    r"\s+(?:zeit|phase|stimmung|verlauf|alltag)\b)",
+                    opening,
+                )
+
+                repeated = any(
+                    text.startswith("das klingt")
+                    for text in self._recent_acknowledgements
+                )
+
+                if interpretation or repeated:
+                    candidate = ""
+
+        if not candidate:
+            candidate = next((text for text in empathic
+                              if text.casefold() not in self._recent_acknowledgements), "")
         if candidate and candidate.casefold() not in self._recent_acknowledgements:
             text = candidate
         else:
@@ -844,6 +964,27 @@ class InterviewGuide:
         self._recent_acknowledgements = [*self._recent_acknowledgements[-2:], text.casefold()]
         return text
 
+    # Fixed parts that never change during an interview.
+    _NOT_IN_SNAPSHOT = ("_original_questions", "shadow_branch_agent", "clinical_reviewer")
+
+    def snapshot(self) -> dict:
+        """Copy of the interview state before a reply, for restore() if the reply cannot be stored."""
+        return copy.deepcopy({key: value for key, value in vars(self).items() if key not in self._NOT_IN_SNAPSHOT})
+
+    def restore(self, snapshot: dict) -> None:
+        """Go back to the question that was open before the reply."""
+        vars(self).update(snapshot)
+
+    def end_early(self, record: dict | None = None) -> None:
+        """The participant stops. Not a regular completion; the open question is no answer (MAGI-38)."""
+        if self.is_finished():
+            return
+        if record is not None:
+            self.records.append(record)
+        self.ended_early = True
+        self.paused = self.safety_paused = False  # over, not waiting; the pause stays in the system events
+        self._move_to(None)
+
     def reset(self) -> None:
         """Start a clean interview using the original guide configuration."""
 
@@ -853,9 +994,13 @@ class InterviewGuide:
 
         self._current_index = 0
         self._acknowledgement_index = 0
+        self._message_index = {}
         self._recent_acknowledgements: list[str] = []
+        self.shown_episode_label = ""
         self.records: list[dict] = []
+        self._episode_reviews: dict[str, dict] = {}
         self.paused = False
         self.safety_paused = False
+        self.ended_early = False
         self._reset_item_state()
         self._skip_non_interactive()

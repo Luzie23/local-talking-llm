@@ -6,6 +6,8 @@ import os
 
 import json
 import uuid
+import re
+from contextlib import contextmanager
 from datetime import datetime, timezone
 
 from backend.database.connection import SessionLocal
@@ -18,6 +20,64 @@ from backend.database.models import (
     ParticipantTurn,
     SystemEvent,
 )
+
+
+class SessionUnavailableError(ValueError):
+    """The session was deleted or its consent withdrawn, so nothing may be saved any more."""
+
+
+def _require_consented_session(db, session_id: str) -> InterviewSession:
+    """Load and lock the session; a deleted or withdrawn one accepts no data (MAGI-37)."""
+    interview_session = db.get(InterviewSession, session_id, with_for_update=True)
+    if interview_session is None:
+        raise SessionUnavailableError(f"Interview session not found: {session_id}")
+    if interview_session.research_consent is not True:
+        raise SessionUnavailableError(f"Research consent was withdrawn: {session_id}")
+    return interview_session
+
+
+# user:password@host in an address, and everything behind "Authorization:".
+_SECRET_ADDRESS = re.compile(r"(?i)(\b[a-z][a-z0-9+.-]*://)[^\s/@]+@")
+_SECRET_HEADER = re.compile(r"(?i)((?:proxy-)?authorization|(?:set-)?cookie)[\"']?\s*[=:][^\n]*")
+_SECRET_SCHEME = re.compile(r"(?i)\b(bearer(?=\s+\S)|basic(?=\s+\S{4}))\s+[^\s\"',;)}]{4,}")
+# Provider errors can quote credentials; they must not reach the record or an export.
+_SECRET = re.compile(
+    r"(?i)([\w-]*(?:api[_-]?key|token|secret|passw(?:or)?d|pwd|credential)[\w-]*)[\"']?\s*[=:]\s*(?:\"[^\"\n]*\"|'[^'\n]*'|[\"']?(?:(?:bearer|basic|digest|token|apikey|negotiate)\s+)?[^\s\"',;)}]+)"
+)
+
+
+def without_credentials(text: str) -> str:
+    text = _SECRET_ADDRESS.sub(r"\1[removed]@", text or "")
+    text = _SECRET_HEADER.sub(r"\1=[removed]", text)
+    return _SECRET_SCHEME.sub(r"\1 [removed]", _SECRET.sub(r"\1=[removed]", text))
+
+
+@contextmanager
+def locked_session(session_id: str):
+    """Keep withdrawal and deletion waiting while the local file is written.
+
+    The update changes nothing. It takes the row lock in PostgreSQL and the write
+    lock in SQLite, and finds no row if the session was deleted or withdrawn.
+    """
+    with SessionLocal() as db:
+        found = db.query(InterviewSession).filter(
+            InterviewSession.id == session_id, InterviewSession.research_consent.is_(True),
+        ).update({InterviewSession.research_consent: True}, synchronize_session=False)
+        if not found:
+            db.rollback()
+            raise SessionUnavailableError(f"Interview session deleted or withdrawn: {session_id}")
+        try:
+            yield
+        finally:
+            db.rollback()
+
+
+def has_audio_consent(session_id: str) -> bool:
+    """Current consent from the database, because it can be withdrawn during an interview."""
+    with SessionLocal() as db:
+        interview_session = db.get(InterviewSession, session_id)
+        return bool(interview_session and interview_session.research_consent is True
+                    and interview_session.audio_consent is True)
 
 
 def _stable_id(session_id: str, record_key: str) -> str:
@@ -190,48 +250,46 @@ def _serialize_optional_text(value) -> str | None:
 
 # EMSAG: 03.11.2026
 # Store every Judgment Agent assessment as a separate append-only database record.
-def save_judgment_assessment(
-    session_id: str,
-    item_id: str,
-    judgment: dict,
-) -> None:
+def session_status(guide) -> str:
+    """One status for the database and the JSON record (MAGI-38)."""
+    if guide.is_finished():
+        # Stopping early must never be counted as a regular completion.
+        return "ended_early" if getattr(guide, "ended_early", False) is True else "completed"
+    return "paused" if guide.paused else "in_progress"
+
+
+def _judgment_row(session_id: str, item_id: str, judgment: dict) -> JudgmentAssessment:
     provisional_rating = judgment.get("provisional_rating")
 
     if isinstance(provisional_rating, dict):
         provisional_rating = provisional_rating.get("value")
 
+    return JudgmentAssessment(
+        id=str(uuid.uuid4()),
+        session_id=session_id,
+        item_record_id=None,
+        current_item_id=item_id,
+        intent=judgment.get("intent", "unknown"),
+        sufficiency=judgment.get("sufficiency", "unknown"),
+        provisional_rating=provisional_rating,
+        missing_information=_serialize_optional_text(judgment.get("missing_information")),
+        evidence_quote=judgment.get("evidence_quote"),
+        # EMSAG: 03.11.2026
+        # Persist the exact participant turn associated with the latest evidence.
+        source_turn_number=judgment.get("source_turn_number"),
+        # EMSAG: 03.11.2026
+        # Persist earlier supporting evidence separately from the latest response.
+        historical_evidence=_serialize_optional_text(judgment.get("historical_evidence")),
+        reasoning=judgment.get("reasoning"),
+        validation_notes=_serialize_optional_text(judgment.get("validation_notes")),
+    )
+
+
+def save_judgment_assessment(session_id: str, item_id: str, judgment: dict) -> None:
     with SessionLocal() as db:
         try:
-            assessment = JudgmentAssessment(
-                id=str(uuid.uuid4()),
-                session_id=session_id,
-                item_record_id=None,
-                current_item_id=item_id,
-                intent=judgment.get("intent", "unknown"),
-                sufficiency=judgment.get("sufficiency", "unknown"),
-                provisional_rating=provisional_rating,
-                missing_information=_serialize_optional_text(
-                    judgment.get("missing_information")
-                ),
-                evidence_quote=judgment.get("evidence_quote"),
-
-                # EMSAG: 03.11.2026
-                # Persist the exact participant turn associated with the latest evidence.
-                source_turn_number=judgment.get("source_turn_number"),
-
-                # EMSAG: 03.11.2026
-                # Persist earlier supporting evidence separately from the latest response.
-                historical_evidence=_serialize_optional_text(
-                    judgment.get("historical_evidence")
-                ),
-
-                reasoning=judgment.get("reasoning"),
-                validation_notes=_serialize_optional_text(
-                    judgment.get("validation_notes")
-                ),
-            )
-
-            db.add(assessment)
+            _require_consented_session(db, session_id)
+            db.add(_judgment_row(session_id, item_id, judgment))
             db.commit()
 
         except Exception:
@@ -241,6 +299,23 @@ def save_judgment_assessment(
 
 # EMSAG: 03.11.2026
 # Preserve proposed, validated and executed navigation outcomes as separate decision records.
+def _navigation_row(session_id: str, item_id: str, proposed: dict, validated: dict,
+                    executed_next_item_id: str | None) -> NavigationDecision:
+    return NavigationDecision(
+        id=str(uuid.uuid4()),
+        session_id=session_id,
+        item_record_id=None,
+        current_item_id=item_id,
+        proposed_action=proposed.get("action"),
+        proposed_next_item_id=proposed.get("next_step"),
+        recommended_next_item_id=validated.get("next_step"),
+        executed_next_item_id=executed_next_item_id,
+        action=validated.get("action", "unknown"),
+        reason=validated.get("reason") or proposed.get("reason"),
+        validation_status="executed",
+    )
+
+
 def save_navigation_decision(
     session_id: str,
     item_id: str,
@@ -250,21 +325,8 @@ def save_navigation_decision(
 ) -> None:
     with SessionLocal() as db:
         try:
-            navigation = NavigationDecision(
-                id=str(uuid.uuid4()),
-                session_id=session_id,
-                item_record_id=None,
-                current_item_id=item_id,
-                proposed_action=proposed.get("action"),
-                proposed_next_item_id=proposed.get("next_step"),
-                recommended_next_item_id=validated.get("next_step"),
-                executed_next_item_id=executed_next_item_id,
-                action=validated.get("action", "unknown"),
-                reason=validated.get("reason") or proposed.get("reason"),
-                validation_status="executed",
-            )
-
-            db.add(navigation)
+            _require_consented_session(db, session_id)
+            db.add(_navigation_row(session_id, item_id, proposed, validated, executed_next_item_id))
             db.commit()
 
         except Exception:
@@ -290,15 +352,14 @@ def save_session_snapshot(
     guide,
     system_events: list[dict],
     metadata: dict | None = None,
+    pending: list[tuple[str, dict]] | None = None,
 ) -> None:
-    """Persist the current interview state in one database transaction."""
+    """Persist the current interview state and the judgments of this reply in one database transaction."""
 
     with SessionLocal() as db:
         try:
-            interview_session = db.get(InterviewSession, session_id)
-
-            if interview_session is None:
-                raise ValueError(f"Interview session not found: {session_id}")
+            # V17 (MAGI-37): a running interview must not switch a withdrawn consent back on.
+            interview_session = _require_consented_session(db, session_id)
 
             # Persist research and experimental session metadata.
             metadata_fields = (
@@ -324,11 +385,11 @@ def save_session_snapshot(
 
                     setattr(interview_session, field, value)
 
-            interview_session.status = (
-                "completed" if guide.is_finished()
-                else "paused" if guide.paused
-                else "in_progress"
-            )
+            interview_session.status = session_status(guide)
+
+            for kind, values in pending or []:
+                db.add((_judgment_row if kind == "judgment" else _navigation_row)(session_id, **values))
+            db.flush()
 
             if guide.is_finished() and interview_session.ended_at is None:
                 interview_session.ended_at = datetime.now(timezone.utc)

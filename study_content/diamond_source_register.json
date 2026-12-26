@@ -75,7 +75,7 @@
     },
     "M_RECENT_FUNCTION": {
       "page": 37,
-      "question": "Mussten Hat dieses Problem (aktuell/in der Vergangenheit) Ihre Funktionsfähigkeit beeinträchtigt, z. B. in der Schule oder bei der Arbeit, in Ihrem sozialen Leben, in Ihrer Familie oder bei der Erledigung von Dingen, die für Sie wichtig sind? Inwiefern?",
+      "question": "Hat dieses Problem (aktuell/in der Vergangenheit) Ihre Funktionsfähigkeit beeinträchtigt, z. B. in der Schule oder bei der Arbeit, in Ihrem sozialen Leben, in Ihrer Familie oder bei der Erledigung von Dingen, die für Sie wichtig sind? Inwiefern?",
       "intro": "",
       "probes": []
     },
@@ -211,7 +211,7 @@
     },
     "M_PREVIOUS_FUNCTION": {
       "page": 37,
-      "question": "Mussten Hat dieses Problem (aktuell/in der Vergangenheit) Ihre Funktionsfähigkeit beeinträchtigt, z. B. in der Schule oder bei der Arbeit, in Ihrem sozialen Leben, in Ihrer Familie oder bei der Erledigung von Dingen, die für Sie wichtig sind? Inwiefern?",
+      "question": "Hat dieses Problem (aktuell/in der Vergangenheit) Ihre Funktionsfähigkeit beeinträchtigt, z. B. in der Schule oder bei der Arbeit, in Ihrem sozialen Leben, in Ihrer Familie oder bei der Erledigung von Dingen, die für Sie wichtig sind? Inwiefern?",
       "intro": "",
       "probes": []
     },
@@ -601,7 +601,32 @@
       "question": "Wie viele dieser Phasen mit anhaltend gedrückter Stimmung oder Interessenverlust hatten Sie schon?",
       "intro": "",
       "probes": []
+    },
+    "B2_LAST_MONTH_DISTRESS": {
+      "page": 52,
+      "question": "Wie sehr hat Sie dieses Problem im letzten Monat gestört oder belastet?",
+      "intro": "",
+      "probes": [
+        "Wie oft fühlen Sie sich belastet?",
+        "Wenn Sie sich belastet fühlen, wie lange hält diese Belastung an?",
+        "Wie stark ist die Belastung, wenn Sie sie erleben?"
+      ]
+    },
+    "B2_LAST_MONTH_FUNCTION": {
+      "page": 52,
+      "question": "Hat dieses Problem im letzten Monat Ihre Funktionsfähigkeit beeinträchtigt, z. B. in der Schule oder bei der Arbeit, in Ihrem sozialen Leben, in Ihrer Familie oder bei der Erledigung von Dingen, die für Sie wichtig sind? Inwiefern?",
+      "intro": "",
+      "probes": [
+        "Vermeiden Sie aufgrund dieser Probleme bestimmte Aktivitäten oder Situationen?",
+        "Beeinträchtigen diese Probleme Ihre Fähigkeit, sich auf notwendige Aufgaben zu konzentrieren?"
+      ]
     }
+  },
+  "corrected_misprints": {
+    "note": "Printed on page 37 with a stray first word. Corrected in V18 on 26 December 2026 at the request of the project team.",
+    "printed": "Mussten Hat dieses Problem",
+    "shown": "Hat dieses Problem",
+    "items": ["M_RECENT_FUNCTION", "M_PREVIOUS_FUNCTION"]
   },
   "study_controls": {
     "M_PAST": "Gab es früher eine eigenständige Phase mit ungewöhnlich gehobener oder gereizter Stimmung, über die Sie sprechen können?",
